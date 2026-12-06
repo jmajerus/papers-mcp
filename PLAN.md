@@ -6,7 +6,7 @@ people's papers, mostly freely available copies kept for convenient access
 while researching; the owner has no published papers of their own. It also brings
 papers into the library: from an identifier (DOI, arXiv id, PubMed id, or a
 pasted reference), from scans in Paperless-ngx, and from papers that are now
-in Calibre.
+in Calibre, which all move here (stage 6).
 
 It is to Zotero what corpus-mcp is to Calibre. Zotero stays the catalogue,
 keeps the citation record, and stores the files. papers-mcp keeps an index
@@ -42,7 +42,8 @@ This adds a row to holdings-mcp's ownership table:
 | Never published | Freely available isn't public domain: most of these papers are under copyright. papers-mcp never publishes a paper's text or files. The public catalogue (see *Pages*) carries bibliographic details only, and is off unless turned on. Everything else answers on the LAN and through Cloudflare Access, and the tests use made-up PDFs. |
 | Subjects | Optional. Classifying a paper by subject helps searching but is never required: an untagged paper is fully searchable, readable, and citable, and intake never waits on it. See *Subjects*. |
 | Identity | The Zotero item is the paper. A PDF is a copy of it, wherever it lives, as for books (Zotero item = edition, Calibre UUID = copy). No new ids. |
-| Text sources | 1. Zotero attachments (stored files, not linked files). 2. Paperless-ngx documents tagged as papers, which become Zotero attachments on intake. Papers now in Calibre stay with corpus-mcp until someone moves them (see *Intake*). |
+| Text sources | 1. Zotero attachments (stored files, not linked files). 2. Paperless-ngx documents tagged as papers, which become Zotero attachments on intake. |
+| One home for papers | Decided 2026-12-06: Zotero, with papers-mcp's index, is the only home for papers. The papers now in Calibre move here in a planned migration (stage 6), not one at a time whenever someone chooses; after it, corpus-mcp holds books only. A paper's PDF opens in Zotero's reader (annotations) and its text in papers-mcp's Reader; a page-image view in papers-mcp (from `render_page`) can stand in for Calibre's viewer if it's missed. |
 | Writes | None directly. zotero-mcp stays the one path that writes to Zotero: papers-mcp prepares a filing (item metadata, the PDF, the staging collection) and sends it through zotero-mcp's LAN endpoint once a person approves it, or returns the ready calls to an agent. It never writes to Paperless or Calibre. |
 | File storage | Zotero file sync uses WebDAV on a LAN LXC (`zotero-webdav.localdomain`). See *Zotero file storage*. |
 | Index | SQLite with FTS5, derived from the files and rebuildable. A small `data.db` for what can't be rebuilt: pinned page labels and the intake queue's decisions. |
@@ -112,13 +113,13 @@ PDF attached, the paper indexed.
    item. It copies the file rather than linking to Paperless, because Zotero's
    reader and annotations need a stored file. A scan with no DOI, often an
    older paper, goes to a person to confirm a title-and-author match.
-3. **From Calibre, when someone chooses.** corpus-mcp marks the Calibre
+3. **From Calibre, by migration** (stage 6). corpus-mcp marks the Calibre
    records that look like papers (corpus-mcp PLAN.md, *Scholarly papers*,
-   stage 1). The intake page lists them with a lookup ready. Filing one
-   copies the file to Zotero. Removing the Calibre copy is a separate step in
-   corpus-mcp, done by a person. Until a paper moves, corpus-mcp keeps
-   searching it and cites it with the matched Zotero record, so nothing waits
-   on this route.
+   stage 1). The intake page lists them with a lookup ready, and they are
+   filed in batches. Filing one copies the file to Zotero. Removing the
+   Calibre copy is a separate step in corpus-mcp, done by a person. Until a
+   paper moves, corpus-mcp keeps searching it and cites it with the matched
+   Zotero record, so nothing breaks mid-migration.
 
 An admin intake page shows the queue from all three routes, each with its
 match, its PDF source, and Approve / Skip.
@@ -213,8 +214,25 @@ Paperless.
    for scans with no DOI.
 5. **Quotes.** quote-mcp verification against papers, and select-to-save in
    the Reader.
-6. **Calibre moves.** The Calibre route on the intake page, once corpus-mcp
-   marks papers.
+6. **Calibre migration** (decided 2026-12-06: papers have one home). Every
+   paper now in Calibre moves to Zotero and papers-mcp:
+   1. *Inventory* (corpus-mcp): mark the Calibre records that look like
+      papers and list them, with any DOI, arXiv id, ISBN, title, and authors
+      it finds, as a feed papers-mcp reads (like holdings' books feed).
+   2. *Match* (papers-mcp): look each one up. One already in Zotero gets the
+      Calibre PDF attached if it has none; the rest are new Zotero items. A
+      record with no identifier goes to a person to confirm a title-and-author
+      match, as Paperless scans do. Calibre records that turn out to be books
+      are sent back to stay in corpus-mcp.
+   3. *File in batches* through zotero-mcp, each batch approved by the owner,
+      as stage 2's filings are.
+   4. *Check*: every moved paper is indexed here, and its citekeys and saved
+      quotes still resolve through holdings-mcp (quote-mcp keeps a quote's
+      work key; holdings-mcp's old keys keep resolving).
+   5. *Retire the Calibre copies* (corpus-mcp): stop indexing a paper once
+      papers-mcp has it. Removing it from Calibre stays the owner's step.
+   Done when the inventory's papers are all filed or sent back, and
+   corpus-mcp holds books only.
 7. **Subjects** (optional). Proposed living-taxonomy terms, approved and
    written to Zotero as tags through zotero-mcp; a subject filter in search
    and the papers list.
