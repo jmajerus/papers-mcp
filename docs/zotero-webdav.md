@@ -91,33 +91,42 @@ uses the LAN address and isn't affected.
 
 ## 4. Switching Zotero over
 
-Do these in order. Nothing is deleted from zotero.org, so the switch can be
-undone by choosing Zotero storage again.
+Done on 2026-12-06: both desktop installs (the Ubuntu workstation and the
+Windows laptop) use WebDAV, 269 of the 273 stored attachments are on the
+server (every PDF among them), and zotero-mcp reads and writes there. The four
+not uploaded have no file Zotero can find: AT72SN79 has none at all, and three
+2014 web snapshots have their main file saved under a garbled name.
 
-1. **Get every file onto the desktop first.** In Zotero desktop, Settings →
-   Sync → File Syncing, set *Download files* for My Library to **at sync
-   time**, click the sync button, and wait for it to finish. Zotero uploads
-   to WebDAV only the files it has locally.
-2. **Switch the desktop.** In the same pane, set *Sync attachment files in
-   My Library using* to **WebDAV**:
-   - Protocol `http`, URL `zotero-webdav.localdomain` (the workstation on the
-     LAN). For a laptop that leaves home, use `https` and
-     `zotero-webdav.majerus.us` instead.
-   - Username `zotero`, password `ZOTERO_WEBDAV_PASSWORD` from `.env`.
-   - Click **Verify Server**. It should report that file sync is set up. The
-     `zotero` folder already exists, so it won't offer to create one.
-3. **Sync.** Zotero uploads every attachment as `<key>.zip` and `<key>.prop`.
-   With a few hundred attachments this takes some minutes. Tell papers-mcp's
-   session when it finishes; it compares the file count on the server with
-   the attachment count in Zotero.
+To set up another install, or redo one, in this order. Nothing is deleted
+from zotero.org, so the switch can be undone by choosing Zotero storage again.
+
+In Zotero 10 the sync settings are in **Edit → Settings… → Account** (on
+Windows, **Edit → Settings…** too). That pane shows its **Sync** section,
+with File Syncing, only while Zotero is logged in to the Zotero account: if it
+shows **Log In**, log in first.
+
+1. **The install that holds the files uploads them.** Zotero uploads to
+   WebDAV only the files it has locally, so switch the one that has them (the
+   Ubuntu workstation, `~/Zotero/storage`). An install whose *Download files*
+   is **as needed** has few or none, and switching it first uploads nothing.
+2. **Switch it.** In File Syncing, tick *Sync attachment files in My Library
+   using* and choose **WebDAV**:
+   - Protocol `http`, URL `zotero-webdav.localdomain` on the LAN. For a
+     laptop that leaves home, use `https` and `zotero-webdav.majerus.us`.
+   - Username `zotero`, password `ZOTERO_WEBDAV_PASSWORD` from `.env` (three
+     words, to be easy to type).
+   - Click **Verify Server**. The `zotero` folder already exists, so it won't
+     offer to create one.
+3. **Sync.** Zotero uploads each attachment as `<key>.zip` and `<key>.prop`.
+   papers-mcp's session can compare the count on the server with Zotero's.
 4. **The phone apps.** In the iOS or Android Zotero app, Settings → Account →
    File Syncing → **WebDAV**:
    - URL `https://zotero-webdav.majerus.us`
    - Username `zotero`, password as above
    - Verify, then open a paper to check it downloads.
-5. **zotero-mcp.** papers-mcp's session points zotero-mcp at the server
-   (below) once steps 1–3 are done. It has to wait: with WebDAV settings,
-   zotero-mcp's attach tools upload to WebDAV rather than zotero.org.
+5. **zotero-mcp** points at the server (below), since 2026-12-06. It had to
+   wait for the switch: with WebDAV settings, its attach tools upload to
+   WebDAV rather than zotero.org.
 6. **zotero.org storage.** Leave the files there until the counts match and
    the apps open papers from WebDAV. After that the storage plan can lapse
    when its term ends.
@@ -132,6 +141,7 @@ ZOTERO_WEBDAV_USERNAME=zotero
 ZOTERO_WEBDAV_PASSWORD=<ZOTERO_WEBDAV_PASSWORD from .env>
 ```
 
-then `sudo systemctl restart zotero-mcp.service`. Its attachment downloads
+then `sudo systemctl restart zotero-mcp.service`. Set on 2026-12-06; the file before it is kept as
+`/etc/zotero-mcp.env.bak-20261206`. Its attachment downloads
 (`get_item_fulltext`, `read_pdf_pages`, `get_attachment_path`) and uploads
 (`attach_file`, `add_item` with a PDF) then use the server directly.
