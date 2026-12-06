@@ -74,7 +74,7 @@ export function normalizeArxiv(raw: string): string | null {
 export function parseIdentifier(input: string): Identifier {
   const s = input.trim();
   const arxiv = normalizeArxiv(s);
-  if (arxiv && (/arxiv/i.test(s) || ARXIV_NEW.test(s))) return { kind: "arxiv", arxiv };
+  if (arxiv && (/arxiv/i.test(s) || ARXIV_NEW.test(s) || ARXIV_OLD.test(s))) return { kind: "arxiv", arxiv };
   const pmid = s.match(/^(?:pmid:?\s*)?(\d{1,9})$/i)?.[1] ?? s.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{1,9})/i)?.[1];
   if (pmid) return { kind: "pmid", pmid };
   // A DOI is the whole input (or a link to it), not one mentioned in a pasted reference.

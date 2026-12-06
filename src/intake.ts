@@ -67,6 +67,18 @@ function libraryMatch(s: Stores, m: { doi?: string | null; arxiv?: string | null
   return null;
 }
 
+/** The DOI, arXiv id, or PMID an identifier names, for libraryMatch. */
+function idFields(id: Identifier): { doi?: string; arxiv?: string; pmid?: string } {
+  return id.kind === "doi" ? { doi: id.doi } : id.kind === "arxiv" ? { arxiv: id.arxiv } : id.kind === "pmid" ? { pmid: id.pmid } : {};
+}
+
+/** The same, from an intake row's ident (doi:…, arxiv:…, pmid:…). */
+function identFields(ident: string): { doi?: string; arxiv?: string; pmid?: string } {
+  const [kind, ...rest] = ident.split(":");
+  const value = rest.join(":");
+  return kind === "doi" ? { doi: value } : kind === "arxiv" ? { arxiv: value } : kind === "pmid" ? { pmid: value } : {};
+}
+
 function pdfsOf(s: Stores, item: ItemRow) {
   return files(s, item.key).map((f) => ({ attachment: f.attachment_key, status: f.status ?? "not indexed yet" }));
 }
@@ -194,6 +206,7 @@ export async function filePaper(s: Stores, args: FileArgs, by?: string) {
       }
     }
     if (args.skip) {
+      item ??= identifier.kind === "reference" ? null : libraryMatch(s, idFields(identifier));
       const ident = item ? `zotero:${item.key}` : identOf(identifier);
       record(s, ident, { input, status: "skipped", title: item?.title, item_key: item?.key, doi: identifier.kind === "doi" ? identifier.doi : item?.doi, detail: args.reason ? { reason: args.reason } : undefined }, by);
       results.push({ input, action: "skipped", ...(item ? { paper: item.key } : {}) });
@@ -273,23 +286,31 @@ function missingPdf(s: Stores): MissingRow[] {
   return rows.filter((r) => !skipped.has(`zotero:${r.key}`) && !(r.doi && skipped.has(`doi:${normalizeDoi(r.doi)?.toLowerCase()}`)));
 }
 
-/** Marks prepared filings done once their paper is in Zotero with a PDF. */
-function reconcile(s: Stores): void {
+/**
+ * The prepared filings whose paper is now in Zotero with a PDF (ident → item key), matched by item key, DOI,
+ * arXiv id, or PMID. With write, they are marked filed; the intake page only leaves them out.
+ */
+function reconcile(s: Stores, write: boolean): Map<string, string> {
+  const done = new Map<string, string>();
   const pending = s.data.prepare("SELECT ident, doi, item_key FROM intake WHERE status = 'prepared'").all() as { ident: string; doi: string | null; item_key: string | null }[];
   for (const p of pending) {
-    const item = p.item_key ? (s.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE key = ? AND trashed = 0`).get(p.item_key) as ItemRow | undefined) ?? null : libraryMatch(s, { doi: p.doi });
-    if (item && pdfsOf(s, item).length) {
-      s.data.prepare("UPDATE intake SET status = 'filed', item_key = ?, updated_at = ? WHERE ident = ?").run(item.key, now(), p.ident);
-    }
+    const item = p.item_key ? (s.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE key = ? AND trashed = 0`).get(p.item_key) as ItemRow | undefined) ?? null
+      : libraryMatch(s, { ...identFields(p.ident), ...(p.doi ? { doi: p.doi } : {}) });
+    if (item && pdfsOf(s, item).length) done.set(p.ident, item.key);
   }
+  if (write) {
+    const mark = s.data.prepare("UPDATE intake SET status = 'filed', item_key = ?, updated_at = ? WHERE ident = ?");
+    s.data.transaction(() => { for (const [ident, key] of done) mark.run(key, now(), ident); })();
+  }
+  return done;
 }
 
 export interface WorklistArgs { check_open_access?: boolean; limit?: number }
 
 /** intake_worklist: what's waiting. Papers in Zotero without a PDF (by whether a free copy exists), and lookups waiting on a person. */
-export async function intakeWorklist(s: Stores, args: WorklistArgs = {}) {
+export async function intakeWorklist(s: Stores, args: WorklistArgs = {}, write = true) {
   const limit = args.limit ?? 25;
-  reconcile(s);
+  const filed = reconcile(s, write);
   const missing = missingPdf(s);
   let checked = 0;
   let checkError: string | undefined;
@@ -324,7 +345,7 @@ export async function intakeWorklist(s: Stores, args: WorklistArgs = {}) {
   }
   const waiting = s.data.prepare("SELECT ident, input, status, title, doi, item_key, detail, updated_at FROM intake WHERE status IN ('confirm', 'not_found', 'prepared') ORDER BY updated_at DESC")
     .all() as { ident: string; input: string; status: string; title: string | null; doi: string | null; item_key: string | null; detail: string | null; updated_at: string }[];
-  const lookups = waiting.map((w) => ({
+  const lookups = waiting.filter((w) => !filed.has(w.ident)).map((w) => ({
     input: w.input, status: w.status, title: w.title, doi: w.doi, paper: w.item_key, updated: w.updated_at.slice(0, 10),
     ...(w.status === "confirm" && w.detail ? { candidates: (JSON.parse(w.detail) as Metadata[]).slice(0, 3).map((c) => ({ doi: c.doi, title: c.title, year: c.year, venue: c.venue, score: c.score })) } : {}),
   }));
@@ -354,7 +375,7 @@ const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "
 
 /** The intake page: the worklist as a page to read. It changes nothing; an agent files what the owner approves. */
 export async function intakePage(s: Stores): Promise<string> {
-  const w = await intakeWorklist(s, { limit: 500 });
+  const w = await intakeWorklist(s, { limit: 500 }, false);
   const m = w.missing_pdf;
   const table = (rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) => rows.length
     ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>DOI</th>${extra ? "<th></th>" : ""}</tr></thead><tbody>${rows.map((r) =>

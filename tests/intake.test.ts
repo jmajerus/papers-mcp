@@ -85,6 +85,7 @@ describe("identifiers", () => {
     expect(parseIdentifier("arXiv:2101.00001v3")).toEqual({ kind: "arxiv", arxiv: "2101.00001" });
     expect(parseIdentifier("https://arxiv.org/pdf/hep-th/9901001v1.pdf")).toEqual({ kind: "arxiv", arxiv: "hep-th/9901001" });
     expect(parseIdentifier("10.48550/arXiv.2101.00001")).toEqual({ kind: "arxiv", arxiv: "2101.00001" });
+    expect(parseIdentifier("hep-th/9901001v2")).toEqual({ kind: "arxiv", arxiv: "hep-th/9901001" });
     expect(parseIdentifier("PMID: 12345")).toEqual({ kind: "pmid", pmid: "12345" });
     expect(parseIdentifier("https://pubmed.ncbi.nlm.nih.gov/12345/")).toEqual({ kind: "pmid", pmid: "12345" });
     expect(parseIdentifier("Doe, A. (2021). A new paper. Journal of Tests, 1, 1-10. doi:10.1000/new.1").kind).toBe("reference");
@@ -202,6 +203,30 @@ describe("intake_worklist", () => {
     w = await intakeWorklist(s);
     expect(w.lookups.counts).toEqual({});
     expect(s.data.prepare("SELECT status, item_key FROM intake WHERE ident = 'doi:10.1000/new.1'").get()).toEqual({ status: "filed", item_key: "INEWITEM" });
+  });
+
+  it("skips a paper in Zotero named by its PMID", async () => {
+    putItem("IPUBMED4", { title: "A PubMed Paper", extra: "PMID: 12345" });
+    await filePaper(s, { papers: ["PMID 12345"], skip: true });
+    expect(s.data.prepare("SELECT ident FROM intake").pluck().get()).toBe("zotero:IPUBMED4");
+    const w = await intakeWorklist(s, { limit: 50 });
+    expect(w.missing_pdf.no_doi.map((r) => r.paper)).toEqual(["INODOI03"]);
+  });
+
+  it("marks a filing with no DOI filed once its PDF is in Zotero, matched by PMID", async () => {
+    await filePaper(s, { papers: ["PMID 12345"] });
+    expect(s.data.prepare("SELECT doi FROM intake WHERE ident = 'pmid:12345'").pluck().get()).toBeNull();
+    putItem("IPUBMED5", { title: "A PubMed Paper", extra: "PMID: 12345" }, true);
+    await intakeWorklist(s);
+    expect(s.data.prepare("SELECT status, item_key FROM intake WHERE ident = 'pmid:12345'").get()).toEqual({ status: "filed", item_key: "IPUBMED5" });
+  });
+
+  it("leaves data.db alone when the page is shown", async () => {
+    await filePaper(s, { papers: ["10.1000/new.1"] });
+    putItem("INEWITEM", { title: "A New Paper", doi: "10.1000/new.1" }, true);
+    const html = await intakePage(s);
+    expect(html).not.toContain("10.1000/new.1</td>");
+    expect(s.data.prepare("SELECT status FROM intake WHERE ident = 'doi:10.1000/new.1'").pluck().get()).toBe("prepared");
   });
 
   it("renders the page, escaped, without asking any service", async () => {
