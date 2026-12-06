@@ -39,6 +39,23 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {})
   return out;
 }
 
+/**
+ * Asks holdings-mcp to refresh its Zotero mirror now, when that's the API in use (a base ending in /zotero), so a
+ * sync right after a change in Zotero sees it. Returns why it couldn't, or null; with any other API, null.
+ */
+export async function refreshMirror(apiBase: string): Promise<string | null> {
+  const base = apiBase.replace(/\/+$/, "");
+  if (!/\/zotero$/.test(base)) return null;
+  const url = `${base.replace(/\/zotero$/, "")}/api/refresh`;
+  try {
+    const res = await fetch(url, { method: "POST", signal: AbortSignal.timeout(90_000) });
+    await res.body?.cancel();
+    return res.ok ? null : `holdings-mcp answered ${res.status} to ${url}`;
+  } catch (error) {
+    return `holdings-mcp didn't answer ${url}: ${(error as Error).message}`;
+  }
+}
+
 /** Refreshes now and every `seconds` (0: only now), never two at once. */
 export function startRefresh(s: Stores, seconds: number, log: (text: string) => void): { now: () => Promise<void>; stop: () => void } {
   let running: Promise<void> | null = null;

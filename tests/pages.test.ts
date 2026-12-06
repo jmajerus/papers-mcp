@@ -10,6 +10,7 @@ import { openData, openIndex, setMeta } from "../src/db.js";
 import type { Stores } from "../src/papers.js";
 import { renderPublic } from "../src/public/site.js";
 import { buildSnapshot, fetchSites, sitePath } from "../src/public/snapshot.js";
+import { refreshMirror } from "../src/refresh.js";
 import { serveHttp, servePublic } from "../src/server.js";
 import { adminDashboard, adminPapers } from "../src/web/admin.js";
 import { READER_CSP, adminPaper, readerPage, readerPages } from "../src/web/reading.js";
@@ -235,6 +236,44 @@ describe("reading", () => {
     expect((await fetch(`${base}/admin/papers/BBBB2222/read`)).status).toBe(404);
     for (const path of ["/admin/papers/AAAA1111", "/admin/papers/PAAAA1111/read", "/admin/papers/PAAAA1111/pages"]) {
       expect((await fetch(`${base}${path}`, { headers: { "cf-ray": "1" } })).status).toBe(401);
+    }
+  });
+});
+
+describe("sync now", () => {
+  it("syncs from the dashboard's button, and refuses other sites and the tunnel without sign-in", async () => {
+    const refreshNow = vi.fn(async () => {});
+    const direct: Stores = { ...s, config: { ...s.config, zotero: { ...s.config.zotero, apiBase: "https://api.zotero.org" } } };
+    const main = await serveHttp(direct, { host: "127.0.0.1", port: 0, refreshNow });
+    servers.push(main);
+    const base = `http://127.0.0.1:${(main.address() as AddressInfo).port}`;
+    expect(await (await fetch(`${base}/admin`)).text()).toContain('<form class="filters" method="post" action="/admin/refresh">');
+    const post = (headers: Record<string, string>) => fetch(`${base}/admin/refresh`, { method: "POST", headers, redirect: "manual" });
+    const ok = await post({ "sec-fetch-site": "same-origin" });
+    expect(ok.status).toBe(303);
+    expect(ok.headers.get("location")).toBe("/admin?synced=1");
+    expect(refreshNow).toHaveBeenCalledTimes(1);
+    expect((await post({ origin: base })).status).toBe(303);
+    expect((await post({ "sec-fetch-site": "cross-site", origin: "https://evil.example" })).status).toBe(403);
+    expect((await post({ origin: "https://evil.example" })).status).toBe(403);
+    expect((await post({})).status).toBe(403);
+    expect((await post({ "cf-ray": "1", "sec-fetch-site": "same-origin" })).status).toBe(401);
+    expect((await fetch(`${base}/admin/refresh`)).status).toBe(405);
+    expect(refreshNow).toHaveBeenCalledTimes(2);
+    expect(await adminDashboard(s, { publicLevel: "none" }, "mirror_failed")).toContain("mirror couldn");
+  });
+
+  it("asks holdings-mcp's mirror to refresh first, only when it's the API in use", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { calls.push(`${init?.method} ${url}`); return new Response("{}"); }));
+    try {
+      expect(await refreshMirror("http://holdings-mcp.localdomain:8000/zotero/")).toBeNull();
+      expect(await refreshMirror("https://api.zotero.org")).toBeNull();
+      expect(calls).toEqual(["POST http://holdings-mcp.localdomain:8000/api/refresh"]);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 404 })));
+      expect(await refreshMirror("http://holdings-mcp.localdomain:8000/zotero")).toContain("answered 404");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

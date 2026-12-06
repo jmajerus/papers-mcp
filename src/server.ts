@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
 import { renderPublic } from "./public/site.js";
+import { refreshMirror } from "./refresh.js";
 import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
 import { FAVICON } from "./web/layout.js";
@@ -20,6 +21,7 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
+ *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
  * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
@@ -73,6 +75,16 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
       if (url.pathname === "/" || url.pathname === "/intake") {
         return void res.writeHead(302, { location: url.pathname === "/" ? "/admin" : "/admin/intake" }).end();
       }
+      if (url.pathname === "/admin/refresh") {
+        if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
+        // Only from this site's own pages: a page elsewhere can't make the browser start a sync.
+        if (!sameOrigin(req)) return void res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end("Sync from the admin page.");
+        if (!options.refreshNow) return void res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("This server doesn't refresh.");
+        const mirror = await refreshMirror(s.config.zotero.apiBase);
+        if (mirror) console.error(`Sync now: ${mirror}`);
+        await options.refreshNow();
+        return void res.writeHead(303, { location: `/admin?synced=${mirror ? "mirror_failed" : "1"}` }).end();
+      }
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
         if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
         const answer = await adminHtml(s, url, { who: "email" in who ? who.email : who.via === "lan" ? "LAN" : undefined });
@@ -116,6 +128,19 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
   }));
 }
 
+/** Whether a request came from this server's own pages, by Sec-Fetch-Site, else by Origin against Host. */
+function sameOrigin(req: http.IncomingMessage): boolean {
+  const site = req.headers["sec-fetch-site"];
+  if (typeof site === "string") return site === "same-origin";
+  const origin = req.headers.origin;
+  if (typeof origin !== "string") return false;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
 const PAGE_HEADERS = {
   "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
@@ -133,7 +158,7 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   };
   snap?.close();
   const path = url.pathname.replace(/\/+$/, "");
-  if (path === "/admin") return { html: await adminDashboard(s, c) };
+  if (path === "/admin") return { html: await adminDashboard(s, c, url.searchParams.get("synced")) };
   if (path === "/admin/papers") return { html: adminPapers(s, c, url.searchParams) };
   if (path === "/admin/intake") return { html: await adminIntake(s, c) };
   const paper = path.match(/^\/admin\/papers\/([^/]+)(?:\/(read|pages))?$/);

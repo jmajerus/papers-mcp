@@ -7,7 +7,8 @@ import { collectionChoices } from "./reading.js";
  * The admin pages, on the main port (the LAN, or Cloudflare Access through the tunnel): everything papers-mcp
  * knows, for a person. They read the index and data.db and change nothing.
  *
- *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue
+ *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue, and a
+ *                    "Sync with Zotero now" button (POST /admin/refresh, src/server.ts)
  *   /admin/papers    every paper with its PDFs' state, page-label source, and problems; filters by collection,
  *                    year, and venue; links to each paper's page and the Reader (src/web/reading.ts)
  *   /admin/intake    the intake worklist (what intake_worklist returns)
@@ -31,11 +32,13 @@ export const badge = (status: string | null) => `<span class="badge ${STATUS_BAD
 
 const rows = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `<div><span>${esc(k)}</span><span>${num(v)}</span></div>`).join("") || '<div><span class="note">none</span></div>';
 
-export async function adminDashboard(s: Stores, c: AdminContext): Promise<string> {
+export async function adminDashboard(s: Stores, c: AdminContext, synced: string | null = null): Promise<string> {
   const st = papersStatus(s);
   const w = await intakeWorklist(s, { limit: 1 }, false);
   const errors = [st.zotero.error, st.last_index.error, st.public_catalogue.error].filter(Boolean) as string[];
+  const notice = synced === "1" ? "Synced with Zotero." : synced === "mirror_failed" ? "Synced, but holdings-mcp's mirror couldn't refresh first, so changes from the last 2 minutes may be missing." : "";
   const body = `<h1>Papers</h1><p class="sub">Zotero library ${esc(st.library)}, synced ${esc(ago(st.zotero.synced_at))} (version ${num(st.zotero.version)}); indexed ${esc(ago(st.last_index.at))}.</p>
+<form class="filters" method="post" action="/admin/refresh"><button>Sync with Zotero now</button>${notice ? ` <span class="note">${esc(notice)}</span>` : ""}</form>
 ${errors.length ? `<div class="card" style="border-color:var(--danger)"><h3>Errors</h3>${errors.map((e) => `<pre style="white-space:pre-wrap;margin:0">${esc(e)}</pre>`).join("")}</div><br>` : ""}
 <div class="grid">
 <div class="card"><h3>Papers</h3><div class="big">${num(st.papers.total)}</div><div class="rows">${rows({ "with a PDF": st.papers.with_pdf, "without a PDF": st.papers.without_pdf, searchable: st.papers.searchable })}</div></div>
