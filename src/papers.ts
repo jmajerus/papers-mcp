@@ -314,6 +314,7 @@ export function papersStatus(s: Stores) {
     zotero: { source: s.config.zotero.apiBase, version: Number(getMeta(s.db, "zotero_version") ?? 0), synced_at: getMeta(s.db, "zotero_synced_at") ?? null, error: getMeta(s.db, "zotero_error") ?? null },
     webdav: s.config.webdav ? s.config.webdav.url : "not configured",
     last_index: { at: getMeta(s.db, "index_at") ?? null, error: getMeta(s.db, "index_error") ?? null },
+    public_catalogue: { level: s.config.public.level, error: getMeta(s.db, "public_error") ?? null },
     intake: Object.fromEntries((s.data.prepare("SELECT status, COUNT(*) AS n FROM intake GROUP BY status").all() as { status: string; n: number }[]).map((r) => [r.status, r.n])),
   };
 }

@@ -373,36 +373,25 @@ function countBy(values: string[]): Record<string, number> {
 
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
-/** The intake page: the worklist as a page to read. It changes nothing; an agent files what the owner approves. */
+/** The intake page's body (src/web/admin.ts frames it): the worklist to read. It changes nothing; an agent files what the owner approves. */
 export async function intakePage(s: Stores): Promise<string> {
   const w = await intakeWorklist(s, { limit: 500 }, false);
   const m = w.missing_pdf;
   const table = (rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) => rows.length
     ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>DOI</th>${extra ? "<th></th>" : ""}</tr></thead><tbody>${rows.map((r) =>
       `<tr><td><code>${esc(r.citekey ?? r.paper)}</code></td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${r.doi ? `<a href="https://doi.org/${esc(r.doi)}">${esc(r.doi)}</a>` : ""}</td>${extra ? `<td>${extra(r)}</td>` : ""}</tr>`).join("")}</tbody></table>`
-    : "<p class=none>None.</p>";
+    : '<p class="empty">None.</p>';
   const section = (title: string, intro: string, rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) =>
-    `<section><h2>${esc(title)} <span class=n>${rows.length}</span></h2><p>${intro}</p>${table(rows, extra)}</section>`;
+    `<section><h2>${esc(title)} <span class="count">${rows.length}</span></h2><p>${intro}</p>${table(rows, extra)}</section>`;
   const lookups = w.lookups.items;
-  return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Papers intake</title>
-<style>
-body{font:15px/1.45 system-ui,sans-serif;margin:2rem auto;max-width:72rem;padding:0 1rem;color:#1d1d1f}
-h1{font-size:1.5rem}h2{font-size:1.15rem;margin-top:2rem}.n{color:#6e6e73;font-weight:normal}
-table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #e5e5ea;vertical-align:top}
-th{font-weight:600;color:#6e6e73;font-size:.85rem}code{font-size:.85rem}.none{color:#6e6e73}a{color:#0066cc}
-.how{background:#f5f5f7;padding:.75rem 1rem;border-radius:6px}
-@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}th,.n,.none{color:#98989d}td,th{border-color:#3a3a3c}.how{background:#2c2c2e}a{color:#4da3ff}}
-</style></head><body>
-<h1>Papers intake</h1>
-<p class=how>This page changes nothing. To file, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve. <em>file_paper</em> with skip takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
+  return `<h1>Intake</h1>
+<p class="how">This page changes nothing. To file, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve. <em>file_paper</em> with skip takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
 ${section("Free copy found", "In Zotero without a PDF; a free copy exists.", m.free_copy, (r) => r.pdf ? `<a href="${esc(r.pdf)}">PDF</a> ${esc(r.version ?? "")}` : "")}
 ${section("Not checked yet", "In Zotero without a PDF, with a DOI not checked for a free copy in 30 days.", m.not_checked)}
 ${section("No free copy known", "A person supplies the PDF (Paperless, a library, the author).", m.no_free_copy, (r) => `checked ${esc(r.checked)}`)}
 ${section("No DOI", "In Zotero without a PDF or a DOI.", m.no_doi)}
-<section><h2>Lookups <span class=n>${lookups.length}</span></h2><p>References waiting on a person to confirm a match, identifiers with no record, and filings prepared but not yet in Zotero with a PDF.</p>
+<section><h2>Lookups <span class="count">${lookups.length}</span></h2><p>References waiting on a person to confirm a match, identifiers with no record, and filings prepared but not yet in Zotero with a PDF.</p>
 ${lookups.length ? `<table><thead><tr><th>Status</th><th>Input</th><th>Title or candidates</th><th>Updated</th></tr></thead><tbody>${lookups.map((l) =>
-    `<tr><td>${esc(l.status)}</td><td>${esc(l.input)}</td><td>${l.candidates ? l.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>") : esc(l.title)}</td><td>${esc(l.updated)}</td></tr>`).join("")}</tbody></table>` : "<p class=none>None.</p>"}
-</section></body></html>`;
+    `<tr><td>${esc(l.status)}</td><td>${esc(l.input)}</td><td>${l.candidates ? l.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>") : esc(l.title)}</td><td>${esc(l.updated)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
+</section>`;
 }

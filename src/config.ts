@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+
 /**
  * Settings, from the environment (on the server, /etc/papers-mcp/env; in development, .env).
  *
@@ -17,7 +19,32 @@
  *   PAPERS_HOST, PAPERS_PORT  where serve listens (0.0.0.0:8000)
  *   PAPERS_REFRESH_SECONDS    how often serve syncs and indexes (600; 0 for only at start)
  *   ACCESS_TEAM_DOMAIN        Cloudflare Access team, to verify tokens through the tunnel
+ *
+ * The public catalogue (docs/public-site.md), off unless PAPERS_PUBLIC=catalogue:
+ *   PAPERS_PUBLIC             none (the default) or catalogue
+ *   PAPERS_PUBLIC_TITLE       the site's name (Papers)
+ *   PAPERS_PUBLIC_URL         its public address, given in site.json (https://papers.majerus.us)
+ *   PAPERS_PUBLIC_PORT        the listener that serves only the public pages (8001; off for none)
+ *   PAPERS_PUBLIC_DB          the snapshot the public pages read (public.db beside data.db)
+ *   PAPERS_PUBLIC_HOLDINGS    the public holdings site, linked from each paper (https://holdings.majerus.us)
+ *   PAPERS_SITE_LINKS         other public sites to link to, comma-separated
+ *   PAPERS_EXCLUDE_TAGS       Zotero tags that keep a paper out of the catalogue, comma-separated (private)
  */
+
+export interface PublicConfig {
+  /** none (the default: no public site) or catalogue. */
+  level: "none" | "catalogue";
+  title: string;
+  /** The site's public address, for site.json; empty until it has one. */
+  url: string;
+  file: string;
+  /** The public listener's port; null for none. */
+  port: number | null;
+  links: string[];
+  /** The public holdings site, for a "every copy of this work" link. */
+  holdings: string | null;
+  excludeTags: string[];
+}
 
 export interface Config {
   dbPath: string;
@@ -31,6 +58,7 @@ export interface Config {
   host: string;
   port: number;
   refreshSeconds: number;
+  public: PublicConfig;
 }
 
 const value = (env: NodeJS.ProcessEnv, name: string): string | undefined => env[name]?.trim() || undefined;
@@ -56,5 +84,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: value(env, "PAPERS_HOST") ?? "0.0.0.0",
     port: Number(value(env, "PAPERS_PORT") ?? 8000),
     refreshSeconds: Number(value(env, "PAPERS_REFRESH_SECONDS") ?? 600),
+    public: publicConfig(env, value(env, "PAPERS_DATA_DB") ?? "data/data.db"),
+  };
+}
+
+const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+
+function publicConfig(env: NodeJS.ProcessEnv, dataDb: string): PublicConfig {
+  const level = value(env, "PAPERS_PUBLIC") ?? "none";
+  if (level !== "none" && level !== "catalogue") throw new Error(`PAPERS_PUBLIC is ${level}; use none or catalogue.`);
+  const port = value(env, "PAPERS_PUBLIC_PORT") ?? "8001";
+  return {
+    level, title: value(env, "PAPERS_PUBLIC_TITLE") ?? "Papers", url: (value(env, "PAPERS_PUBLIC_URL") ?? "").replace(/\/$/, ""),
+    file: value(env, "PAPERS_PUBLIC_DB") ?? join(dirname(dataDb), "public.db"),
+    port: port.toLowerCase() === "off" ? null : Number(port),
+    links: list(value(env, "PAPERS_SITE_LINKS")),
+    holdings: value(env, "PAPERS_PUBLIC_HOLDINGS")?.replace(/\/$/, "") ?? null,
+    excludeTags: env.PAPERS_EXCLUDE_TAGS === undefined ? ["private"] : list(env.PAPERS_EXCLUDE_TAGS),
   };
 }

@@ -1,4 +1,5 @@
 import { now, setMeta } from "./db.js";
+import { publishSnapshot } from "./public/snapshot.js";
 import { type IndexResult, indexPapers } from "./indexer.js";
 import type { Stores } from "./papers.js";
 import { type SyncResult, syncZotero } from "./zotero.js";
@@ -22,6 +23,16 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {})
   } catch (error) {
     setMeta(s.db, "index_error", (error as Error).message);
     out.error = [out.error, (error as Error).message].filter(Boolean).join("; ");
+  }
+  if (s.config.public.level === "catalogue") {
+    try {
+      const snap = await publishSnapshot(s, s.config.public, log);
+      if (snap.changed) log(`Public catalogue: ${snap.papers} papers.\n`);
+      setMeta(s.db, "public_error", null);
+    } catch (error) {
+      setMeta(s.db, "public_error", `${now()} ${(error as Error).message}`);
+      log(`Public catalogue not rebuilt: ${(error as Error).message}\n`);
+    }
   }
   return out;
 }

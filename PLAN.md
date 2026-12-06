@@ -39,7 +39,7 @@ This adds a row to holdings-mcp's ownership table:
 |---|---|
 | Name | `papers-mcp`. Suite servers are named for what they hold. "research-mcp" would overlap holdings-mcp, the front door for finding any work; "scholar-mcp" reads as a Google Scholar client. |
 | Scope | Zotero items of the paper types (`journalArticle`, `conferencePaper`, `report`, `preprint`, `thesis`, `bookSection`) with a PDF attachment. Books stay with corpus-mcp. `manuscript` is left out, every such item (decided 2026-12-06): the owner's own unpublished essays and position papers stay out of papers-mcp for now, and there is no "drafts" or "own work" feature. (The library has no `manuscript` items as of 2026-12-06.) |
-| Never published | Freely available isn't public domain: most of these papers are under copyright. papers-mcp never publishes a paper's text or files. Any public listing in future carries bibliographic details only. Today nothing is public: the server answers on the LAN and through Cloudflare Access, and the tests use made-up PDFs. |
+| Never published | Freely available isn't public domain: most of these papers are under copyright. papers-mcp never publishes a paper's text or files. The public catalogue (see *Pages*) carries bibliographic details only, and is off unless turned on. Everything else answers on the LAN and through Cloudflare Access, and the tests use made-up PDFs. |
 | Subjects | Optional. Classifying a paper by subject helps searching but is never required: an untagged paper is fully searchable, readable, and citable, and intake never waits on it. See *Subjects*. |
 | Identity | The Zotero item is the paper. A PDF is a copy of it, wherever it lives, as for books (Zotero item = edition, Calibre UUID = copy). No new ids. |
 | Text sources | 1. Zotero attachments (stored files, not linked files). 2. Paperless-ngx documents tagged as papers, which become Zotero attachments on intake. Papers now in Calibre stay with corpus-mcp until someone moves them (see *Intake*). |
@@ -142,6 +142,25 @@ together. Subjects go into Zotero as tags through zotero-mcp, proposed by an
 agent and approved by a person, as the books' categories are. Zotero
 collections stay the owner's own way of grouping papers, untouched by this.
 
+## Pages
+
+Decided 2026-12-06: papers-mcp has an admin area and a public catalogue, as
+its sibling servers do.
+
+- **Admin** (`/admin` on the main port, the LAN or Cloudflare Access): a
+  dashboard (counts, the last sync and index, errors, intake, the catalogue),
+  every paper with its PDFs' state and page-label source, and the intake
+  worklist. Read only: changes go through the MCP tools. The Reader's read
+  view joins it in stage 3.
+- **Public** (its own port, 8001, behind a tunnel hostname with no Access
+  application): `/`, `/papers`, `/papers/<key>`, `/site.json`, and the key
+  list other sites link by, on corpus-mcp's model. A snapshot builder copies
+  only bibliographic details into `public.db`, and the public pages read
+  nothing else: no text, page images, PDFs, or whether a PDF is held. Off
+  until `PAPERS_PUBLIC=catalogue`. Unlike corpus-mcp, no D1 replica: the
+  tunnel serves the LAN listener. See
+  [docs/public-site.md](docs/public-site.md).
+
 ## Suite integration
 
 - **holdings-mcp.** `find_work` lists papers-mcp as a text holding for a
@@ -182,6 +201,7 @@ Paperless.
    branch `feat/attach-open-access`, on the LAN build). First check, on
    2026-12-06: of the papers without a PDF, 64 have a free copy per OpenAlex,
    57 have none known, 4 DOIs are unknown to OpenAlex.
+   Then the pages (see *Pages*): the admin area and the public catalogue.
 3. **Reading.** The papers list (search; filter by collection, year, venue,
    and subject when present) and the read view from the shared Reader,
    linking to Zotero's reader too.
