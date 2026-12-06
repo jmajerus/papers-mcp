@@ -47,7 +47,7 @@ beforeAll(() => {
   putItem("AAAA1111", {
     title: "Overqualification <and> Work", creators: [{ type: "author", name: "Doe, Ann" }, { type: "editor", name: "Ed, Itor" }], year: 2021,
     venue: "Journal of Work", volume: "12", issue: "3", pages: "347-360", DOI: "10.1000/work.1", citekey: "doe2021overqualification", dateAdded: "2026-01-01T00:00:00Z",
-    collections: ["COLL0002"],
+    collections: ["COLL0002"], abstractNote: "<jats:p>First <jats:italic>part</jats:italic> &amp; more.</jats:p><jats:p>Second <script>x</script></jats:p>",
   }, true);
   putItem("BBBB2222", { itemType: "report", title: "A Report", creators: [{ type: "author", name: "Roe, Bo" }], year: 2019, citekey: "roe2019report", dateAdded: "2026-02-01T00:00:00Z" });
   putItem("CCCC3333", { title: "My Private Notes Paper", tags: [{ tag: "Private" }], citekey: "me2020private" });
@@ -197,7 +197,9 @@ describe("reading", () => {
     expect(html).toContain('href="/admin/papers/PAAAA1111/read"');
     expect(html).toContain('href="zotero://select/library/items/AAAA1111"');
     expect(html).toContain('href="zotero://open-pdf/library/items/PAAAA1111"');
+    expect(html).toContain('<h2>Abstract</h2><div class="abstract"><p>First part &amp; more.</p><p>Second x</p></div>');
     expect(adminPaper(s, c, "BBBB2222")).toContain("No stored PDF");
+    expect(adminPaper(s, c, "BBBB2222")).not.toContain("Abstract");
     expect(adminPaper(s, c, "NOPE0000")).toBeNull();
   });
 

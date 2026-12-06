@@ -65,6 +65,7 @@ code { font-size: 0.85rem; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
 input[type=search], select { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.9rem; min-width: 0; }
 input[type=search] { flex: 1; max-width: 32rem; }
+.abstract { max-width: 72ch; line-height: 1.55; }
 a.button { display: inline-block; border-radius: 6px; padding: 6px 14px; background: var(--accent); color: var(--accent-text); text-decoration: none; font-size: 0.9rem; }
 button { border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 0.9rem; background: var(--surface); color: var(--text); }
 .empty { color: var(--muted); padding: 20px 0; }

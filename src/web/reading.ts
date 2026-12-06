@@ -57,6 +57,18 @@ export function collectionPath(s: Stores, key: string): string | null {
   return names.length ? names.join(" › ") : null;
 }
 
+/**
+ * A paper's abstract from its Zotero record, as paragraphs of plain text. Abstracts filed from Crossref carry JATS
+ * markup (<jats:p>, <jats:italic>), so tags become paragraph breaks or nothing.
+ */
+export function abstractOf(s: Stores, key: string): string[] {
+  const raw = s.db.prepare("SELECT json_extract(data, '$.abstractNote') FROM items WHERE key = ?").pluck().get(key);
+  if (typeof raw !== "string") return [];
+  const text = raw.replace(/<\/?(?:jats:)?(?:p|sec|title)\b[^>]*>/gi, "\n\n").replace(/<[^>]*>/g, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+  return text.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
 /** A paper's page, or null when there's no such paper. */
 export function adminPaper(s: Stores, c: AdminContext, id: string): string | null {
   const item = lookup(s, id);
@@ -64,12 +76,14 @@ export function adminPaper(s: Stores, c: AdminContext, id: string): string | nul
   const d = describe(item, s.config.zotero.library);
   const pdfs = files(s, item.key);
   const collections = collectionsOf(s, item.key);
+  const abstract = abstractOf(s, item.key);
   const doi = d.doi?.replace(/^https?:\/\/(dx\.)?doi\.org\//i, "");
   const field = (label: string, value: string | null) => (value ? `<dt>${esc(label)}</dt><dd>${value}</dd>` : "");
   const body = `<p class="sub"><a href="/admin/papers">← Papers</a></p>
 <h1>${esc(d.title || "(untitled)")}</h1>
 <p class="sub">${esc(d.authors.join("; ") || "No authors")}${d.year ? ` · ${esc(d.year)}` : ""}</p>
 <p>${pdfs.some(readable) ? `<a class="button" href="/admin/papers/${esc(pdfs.find(readable)!.attachment_key)}/read">Read</a> ` : ""}<a href="${esc(inZotero(s, item.key))}">Show in Zotero</a></p>
+${abstract.length ? `<h2>Abstract</h2><div class="abstract">${abstract.map((para) => `<p>${esc(para)}</p>`).join("")}</div>` : ""}
 <dl class="entry">
 ${field("Citekey", d.citekey ? `<code>${esc(d.citekey)}</code>` : null)}
 ${field("Type", esc(d.item_type))}
