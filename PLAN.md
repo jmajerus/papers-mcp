@@ -38,7 +38,7 @@ This adds a row to holdings-mcp's ownership table:
 | | |
 |---|---|
 | Name | `papers-mcp`. Suite servers are named for what they hold. "research-mcp" would overlap holdings-mcp, the front door for finding any work; "scholar-mcp" reads as a Google Scholar client. |
-| Scope | Zotero items of the paper types (`journalArticle`, `conferencePaper`, `report`, `preprint`, `thesis`, `bookSection`) with a PDF attachment. Books stay with corpus-mcp. `manuscript` is left out: the owner's own unpublished essays and position papers stay out of papers-mcp for now, and there is no "drafts" or "own work" feature. (The library has no `manuscript` items as of 2026-12-06.) |
+| Scope | Zotero items of the paper types (`journalArticle`, `conferencePaper`, `report`, `preprint`, `thesis`, `bookSection`) with a PDF attachment. Books stay with corpus-mcp. `manuscript` is left out, every such item (decided 2026-12-06): the owner's own unpublished essays and position papers stay out of papers-mcp for now, and there is no "drafts" or "own work" feature. (The library has no `manuscript` items as of 2026-12-06.) |
 | Never published | Freely available isn't public domain: most of these papers are under copyright. papers-mcp never publishes a paper's text or files. Any public listing in future carries bibliographic details only. Today nothing is public: the server answers on the LAN and through Cloudflare Access, and the tests use made-up PDFs. |
 | Subjects | Optional. Classifying a paper by subject helps searching but is never required: an untagged paper is fully searchable, readable, and citable, and intake never waits on it. See *Subjects*. |
 | Identity | The Zotero item is the paper. A PDF is a copy of it, wherever it lives, as for books (Zotero item = edition, Calibre UUID = copy). No new ids. |
@@ -125,7 +125,8 @@ match, its PDF source, and Approve / Skip.
 
 ## Reading
 
-Zotero's own reader is the place to read and annotate a paper. papers-mcp
+Convenient reading weighs as much as citing, so the papers list and read
+view come right after intake (stage 3). Zotero's own reader is the place to read and annotate a paper. papers-mcp
 adds the web Reader from the shared package: a paper's text a few pages at a
 time, with jump-to-page, sections, saved quotes highlighted, and
 select-to-save-quote. That is what makes saving quotes from papers as easy
@@ -157,9 +158,12 @@ collections stay the owner's own way of grouping papers, untouched by this.
 
 ## Stages
 
-0. **Shared package.** Move the PDF extraction, page labels, chunking, and
-   Reader out of corpus-mcp into `packages/`, with corpus-mcp's tests passing
-   against it.
+Order decided 2026-12-06: reading moves up to right after stage 2, ahead of
+Paperless.
+
+0. **Shared package.** Done: `@jmajerus/pdf-text` 1.0.0 (corpus-mcp PR #54)
+   holds the PDF extraction, page labels, chunking, matching, and renders.
+   The Reader is still to come; it is needed for stage 3.
 1. **Search and cite what's already in Zotero.** File storage set up, the
    index of current attachments, find/read/cite, `status`, the holdings
    feed. As of 2026-12-06 that is 10 PDFs: of the 219 paper items, 10 have
@@ -168,26 +172,23 @@ collections stay the owner's own way of grouping papers, untouched by this.
    So stage 2 is where most papers gain text.
 2. **Bring in by identifier.** `identify_paper`, `file_paper`, the intake
    page. With stage 1 this ends the chicken-and-egg: a paper added is a
-   paper searchable.
-3. **Paperless.** The tagged-document pull, the OCR path, the confirm step
+   paper searchable. It also finds PDFs for papers already in Zotero: an
+   item with a DOI and no PDF gets its open-access copy (Unpaywall, arXiv)
+   attached through zotero-mcp, after approval, as a new paper's would be.
+3. **Reading.** The papers list (search; filter by collection, year, venue,
+   and subject when present) and the read view from the shared Reader,
+   linking to Zotero's reader too.
+4. **Paperless.** The tagged-document pull, the OCR path, the confirm step
    for scans with no DOI.
-4. **Quotes and the Reader.** quote-mcp verification against papers, and
-   select-to-save in the Reader.
-5. **Calibre moves.** The Calibre route on the intake page, once corpus-mcp
+5. **Quotes.** quote-mcp verification against papers, and select-to-save in
+   the Reader.
+6. **Calibre moves.** The Calibre route on the intake page, once corpus-mcp
    marks papers.
-6. **Subjects** (optional). Proposed living-taxonomy terms, approved and
+7. **Subjects** (optional). Proposed living-taxonomy terms, approved and
    written to Zotero as tags through zotero-mcp; a subject filter in search
    and the papers list.
 
 ## Open questions
-
-- **Reading earlier?** Convenient reading weighs as much as citing.
-  Proposed (corpus-mcp-91, 2026-12-06), not decided: move the papers list
-  (search; filter by collection, subject when present, year, and venue) and
-  the read view to right after stage 2, ahead of Paperless, with
-  select-to-save-quote staying in stage 4.
-- **Manuscripts.** Leave out every `manuscript` item, as now, or only the
-  owner's own (which would need a way to tell them apart)?
 
 - **Paperless.** The tag or document type that marks a paper, and a
   read-only API token for papers-mcp.
