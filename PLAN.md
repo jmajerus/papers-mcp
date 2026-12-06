@@ -218,7 +218,9 @@ Paperless.
    paper now in Calibre moves to Zotero and papers-mcp:
    1. *Inventory* (corpus-mcp): mark the Calibre records that look like
       papers and list them, with any DOI, arXiv id, ISBN, title, and authors
-      it finds, as a feed papers-mcp reads (like holdings' books feed).
+      it finds and the signals that make it look like a paper, as a LAN feed
+      papers-mcp reads (`GET /api/papers/candidates`, with an ETag). A count
+      comes first, once corpus-mcp's DOI/arXiv scan exists.
    2. *Match* (papers-mcp): look each one up. One already in Zotero gets the
       Calibre PDF attached if it has none; the rest are new Zotero items. A
       record with no identifier goes to a person to confirm a title-and-author
@@ -229,8 +231,12 @@ Paperless.
    4. *Check*: every moved paper is indexed here, and its citekeys and saved
       quotes still resolve through holdings-mcp (quote-mcp keeps a quote's
       work key; holdings-mcp's old keys keep resolving).
-   5. *Retire the Calibre copies* (corpus-mcp): stop indexing a paper once
-      papers-mcp has it. Removing it from Calibre stays the owner's step.
+   5. *Retire the Calibre copies* (corpus-mcp): papers-mcp serves
+      `GET /api/papers/filed` on the LAN (`{ calibre_uuid, zotero_key,
+      indexed_at }` per paper filed from Calibre and indexed here), since
+      only papers-mcp knows when that's done. corpus-mcp reads it and marks
+      the record retired: still citable through its Zotero match, but out of
+      search. Removing it from Calibre stays the owner's step.
    Done when the inventory's papers are all filed or sent back, and
    corpus-mcp holds books only.
 7. **Subjects** (optional). Proposed living-taxonomy terms, approved and
