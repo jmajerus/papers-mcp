@@ -48,12 +48,16 @@ holdings site, which lists every copy of the work.
 The snapshot is rebuilt after every refresh (every 10 minutes), and only rewritten when the catalogue changed.
 `papers-mcp publish` rebuilds it at once.
 
-The catalogue has a listener of its own, on `PAPERS_PUBLIC_PORT` (by default `8001`; `off` for none), that serves
-the public pages from `public.db` and nothing else, with no sign-in. The main port (8000) never shows the
-catalogue: `/` there redirects to the admin pages, and everything on it needs the LAN or Cloudflare Access.
+The catalogue is served at `/` on the main port (8000), as the sibling services serve theirs. Through the tunnel,
+its paths (`/`, `/papers`, `/papers/<key>`, `/site.json`, `/api/public/citekeys`, `/favicon.svg`) need no sign-in,
+and read only `public.db`. Everything else on the port (`/admin`, `/mcp`, `/health`, the LAN APIs) still needs the
+LAN or a verified Cloudflare Access token; a token that's sent must verify even on a public page. On the LAN, or
+signed in, the catalogue's pages carry a preview bar with a link to the admin. With the catalogue off, `/`
+redirects to `/admin`.
 
-So the public hostname goes to port 8001, with no Access application in front of it, and the existing MCP
-hostname stays on port 8000 behind Access.
+So the public hostname goes to port 8000 with no Access application in front of it, beside the MCP hostname that
+has one. `PAPERS_PUBLIC_PORT` can add a listener that serves the catalogue and nothing else, if one is ever
+wanted; it's off by default.
 
 ## Turning it on
 
@@ -66,10 +70,10 @@ In `.env` on the workstation, then `npm run deploy -- --env` and `npm run deploy
 | `PAPERS_PUBLIC_URL` | `https://papers.majerus.us` | The public address, given in `site.json` |
 | `PAPERS_PUBLIC_HOLDINGS` | `https://holdings.majerus.us` | The public holdings site, linked from each paper |
 | `PAPERS_SITE_LINKS` | `https://corpus.majerus.us,https://quotes.majerus.us` | Other public sites to link to |
-| `PAPERS_PUBLIC_PORT` | `8001` | The public listener (the default); `off` for none |
+| `PAPERS_PUBLIC_PORT` | `off` | An extra listener for the catalogue alone (off by default) |
 | `PAPERS_EXCLUDE_TAGS` | `private` | Zotero tags that keep a paper out (the default) |
 
-Check it on the LAN at `http://papers-mcp.localdomain:8001/`. Then, in Cloudflare Zero Trust → Networks →
-Tunnels, add a public hostname (for example `papers.majerus.us`) for `http://papers-mcp.localdomain:8001`, with no
+Check it on the LAN at `http://papers-mcp.localdomain:8000/`. Then, in Cloudflare Zero Trust → Networks →
+Tunnels, add a public hostname (for example `papers.majerus.us`) for `http://papers-mcp.localdomain:8000`, with no
 Access application. The other sites pick up the new one once it's in their own site-links setting
 (`CORPUS_SITE_LINKS` and quote-mcp's `vocab/site.md`).

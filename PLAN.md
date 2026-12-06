@@ -152,8 +152,9 @@ its sibling servers do.
   every paper with its PDFs' state and page-label source, and the intake
   worklist. Read only: changes go through the MCP tools. The Reader's read
   view joins it in stage 3.
-- **Public** (its own port, 8001, behind a tunnel hostname with no Access
-  application): `/`, `/papers`, `/papers/<key>`, `/site.json`, and the key
+- **Public** (`/` on the main port, as the siblings serve theirs, behind a
+  tunnel hostname with no Access application; only the catalogue's paths are
+  open there): `/`, `/papers`, `/papers/<key>`, `/site.json`, and the key
   list other sites link by, on corpus-mcp's model. A snapshot builder copies
   only bibliographic details into `public.db`, and the public pages read
   nothing else: no text, page images, PDFs, or whether a PDF is held. Off

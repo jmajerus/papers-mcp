@@ -44,7 +44,7 @@ function page(db: Database.Database, title: string | null, current: string, body
   return frame({
     site: meta(db, "title") || "Papers", title, current,
     nav: [["Home", "/"], ["Papers", "/papers"]],
-    banner: preview ? '<div class="preview-banner">Preview: the LAN copy of the public catalogue.</div>' : undefined,
+    banner: preview ? '<div class="preview-banner">Preview of the public catalogue: visitors don\'t see this bar. <a href="/admin">Admin</a></div>' : undefined,
   }, body);
 }
 
@@ -134,12 +134,17 @@ ${elsewhere.length ? `<h2>Elsewhere</h2><ul>${elsewhere.join("")}</ul>` : ""}`;
 const html = (body: string): PublicResponse => ({ status: 200, type: "text/html; charset=utf-8", body });
 const json = (value: unknown): PublicResponse => ({ status: 200, type: "application/json", body: JSON.stringify(value), headers: { "access-control-allow-origin": "*" } });
 
+/** The catalogue's paths: the only ones open without sign-in through the tunnel. */
+export function isPublicPath(pathname: string): boolean {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  return path === "/" || path === "/favicon.svg" || path === "/papers" || path.startsWith("/papers/") || path === "/site.json" || path === "/api/public/citekeys";
+}
+
 /** A public page, or null when the path isn't one. db is null until the first snapshot is built. */
 export function renderPublic(db: Database.Database | null, url: URL, preview = false): PublicResponse | null {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/favicon.svg") return { status: 200, type: "image/svg+xml", body: FAVICON, headers: { "cache-control": "public, max-age=86400" } };
-  const routes = path === "/" || path === "/papers" || path.startsWith("/papers/") || path === "/site.json" || path === "/api/public/citekeys";
-  if (!routes) return null;
+  if (!isPublicPath(path)) return null;
   if (!db) return { status: 503, type: "text/plain; charset=utf-8", body: "The catalogue hasn't been built yet." };
   let out: PublicResponse | null;
   if (path === "/") out = html(home(db, preview));

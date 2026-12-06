@@ -42,7 +42,7 @@ ${errors.length ? `<div class="card" style="border-color:var(--danger)"><h3>Erro
 <div class="card"><h3>Page labels</h3><div class="rows">${rows({ ...st.page_labels, pinned: st.pinned })}</div></div>
 <div class="card"><h3><a href="/admin/intake">Intake</a></h3><div class="rows">${rows({ "free copy found": w.missing_pdf.counts.free_copy, "no free copy known": w.missing_pdf.counts.no_free_copy, "not checked": w.missing_pdf.counts.not_checked, "no DOI": w.missing_pdf.counts.no_doi, ...st.intake })}</div></div>
 <div class="card"><h3>Public catalogue</h3>${c.publicLevel === "none" ? '<p class="note">Off (PAPERS_PUBLIC=none).</p>'
-    : `<div class="rows">${rows({ papers: c.publicPapers ?? 0 })}</div><p class="note">Built ${esc(ago(c.publicBuiltAt ?? null))}.${c.publicUrl ? ` <a href="${esc(c.publicUrl)}">${esc(c.publicUrl)}</a>` : ""}</p>`}</div>
+    : `<div class="rows">${rows({ papers: c.publicPapers ?? 0 })}</div><p class="note">Built ${esc(ago(c.publicBuiltAt ?? null))}. <a href="/">Preview</a>${c.publicUrl ? ` <a href="${esc(c.publicUrl)}">${esc(c.publicUrl)}</a>` : ""}</p>`}</div>
 </div>
 <h2>Problems</h2>${st.problems.length ? `<div class="scroll"><table><thead><tr><th>Paper</th><th>PDF</th><th>State</th><th>Why</th></tr></thead><tbody>${(st.problems as { paper: string; citekey: string | null; attachment: string; status: string; error: string | null }[]).map((p) =>
     `<tr><td><code>${esc(p.citekey ?? p.paper)}</code></td><td><code>${esc(p.attachment)}</code></td><td>${badge(p.status)}</td><td>${esc(p.error ?? (p.status === "no_text" ? "a scan with no text layer" : p.status === "missing" ? "not on the WebDAV server" : ""))}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">None.</p>'}

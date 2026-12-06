@@ -62,7 +62,7 @@ requires one.
 | | Where | What |
 |---|---|---|
 | Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Dashboard, every paper with its PDFs' state, the intake worklist |
-| Public | port 8001, when `PAPERS_PUBLIC=catalogue` | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
+| Public | `/` on port 8000, when `PAPERS_PUBLIC=catalogue`; open through the tunnel | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
 
 See [docs/public-site.md](docs/public-site.md) for what's public and how to turn it on.
 

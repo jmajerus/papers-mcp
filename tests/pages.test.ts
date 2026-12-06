@@ -163,27 +163,63 @@ describe("the admin pages", () => {
 });
 
 describe("the listeners", () => {
-  it("serve the catalogue alone on the public port, and the admin on the main port", async () => {
-    const pub = await servePublic(s, "127.0.0.1", 0);
-    servers.push(pub);
-    const publicBase = `http://127.0.0.1:${(pub.address() as AddressInfo).port}`;
-    const home = await fetch(`${publicBase}/`);
-    expect(home.status).toBe(200);
-    expect(home.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect((await fetch(`${publicBase}/`, { headers: { "if-none-match": home.headers.get("etag")! } })).status).toBe(304);
-    for (const path of ["/admin", "/mcp", "/health", "/api/holdings/papers", "/admin/intake"]) expect((await fetch(`${publicBase}${path}`)).status).toBe(404);
-    expect((await fetch(`${publicBase}/papers`, { method: "POST" })).status).toBe(405);
+  const listen = async (server: Promise<http.Server>) => {
+    const started = await server;
+    servers.push(started);
+    return `http://127.0.0.1:${(started.address() as AddressInfo).port}`;
+  };
+  const tunnel = { "cf-ray": "1" };
 
-    const main = await serveHttp(s, { host: "127.0.0.1", port: 0 });
-    servers.push(main);
-    const mainBase = `http://127.0.0.1:${(main.address() as AddressInfo).port}`;
-    const root = await fetch(`${mainBase}/`, { redirect: "manual" });
-    expect(root.headers.get("location")).toBe("/admin");
-    expect((await fetch(`${mainBase}/intake`, { redirect: "manual" })).headers.get("location")).toBe("/admin/intake");
-    const admin = await fetch(`${mainBase}/admin/papers?show=all`);
+  it("serve the catalogue at / on the main port, open through the tunnel, with everything else behind sign-in", async () => {
+    const base = await listen(serveHttp(s, { host: "127.0.0.1", port: 0 }));
+    const lan = await fetch(`${base}/`);
+    expect(lan.status).toBe(200);
+    const lanHtml = await lan.text();
+    expect(lanHtml).toContain("Preview of the public catalogue");
+    expect(lanHtml).toContain('href="/admin"');
+    expect(lan.headers.get("cache-control")).toBe("no-store");
+
+    const anon = await fetch(`${base}/`, { headers: tunnel });
+    expect(anon.status).toBe(200);
+    expect(anon.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(anon.headers.get("cache-control")).toBe("public, max-age=300");
+    const anonHtml = await anon.text();
+    expect(anonHtml).not.toContain("Preview");
+    expect(anonHtml).not.toContain("/admin");
+    expect((await fetch(`${base}/`, { headers: { ...tunnel, "if-none-match": anon.headers.get("etag")! } })).status).toBe(304);
+    for (const path of ["/papers", "/papers/AAAA1111", "/site.json", "/api/public/citekeys", "/favicon.svg"]) {
+      expect((await fetch(`${base}${path}`, { headers: tunnel })).status, path).toBe(200);
+    }
+    expect((await fetch(`${base}/papers/CCCC3333`, { headers: tunnel })).status).toBe(404);
+    expect((await fetch(`${base}/papers`, { method: "POST", headers: tunnel })).status).toBe(405);
+    for (const path of ["/admin", "/admin/papers", "/admin/intake", "/intake", "/mcp", "/health", "/api/holdings/papers", "/api/refresh", "/nothing"]) {
+      expect((await fetch(`${base}${path}`, { headers: tunnel, redirect: "manual" })).status, path).toBe(401);
+    }
+    // A token that's sent must verify, even for a public page.
+    expect((await fetch(`${base}/`, { headers: { ...tunnel, "cf-access-jwt-assertion": "forged" } })).status).not.toBe(200);
+
+    expect((await fetch(`${base}/intake`, { redirect: "manual" })).headers.get("location")).toBe("/admin/intake");
+    const admin = await fetch(`${base}/admin/papers?show=all`);
     expect(admin.status).toBe(200);
     expect(await admin.text()).toContain("me2020private");
-    const tunnel = await fetch(`${mainBase}/admin`, { headers: { "cf-ray": "1" } });
-    expect(tunnel.status).toBe(401);
+  });
+
+  it("keep / for the admin when the catalogue is off, and nothing open through the tunnel", async () => {
+    const off: Stores = { ...s, config: loadConfig({}) };
+    expect(off.config.public.port).toBeNull();
+    const base = await listen(serveHttp(off, { host: "127.0.0.1", port: 0 }));
+    expect((await fetch(`${base}/`, { redirect: "manual" })).headers.get("location")).toBe("/admin");
+    for (const path of ["/", "/papers", "/site.json", "/api/public/citekeys"]) {
+      expect((await fetch(`${base}${path}`, { headers: tunnel, redirect: "manual" })).status, path).toBe(401);
+    }
+  });
+
+  it("serve the catalogue alone on the optional public port", async () => {
+    const base = await listen(servePublic(s, "127.0.0.1", 0));
+    const home = await fetch(`${base}/`);
+    expect(home.status).toBe(200);
+    expect(await home.text()).not.toContain("Preview");
+    for (const path of ["/admin", "/mcp", "/health", "/api/holdings/papers", "/admin/intake"]) expect((await fetch(`${base}${path}`)).status).toBe(404);
+    expect((await fetch(`${base}/papers`, { method: "POST" })).status).toBe(405);
   });
 });

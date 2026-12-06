@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
-import { renderPublic } from "./public/site.js";
+import { isPublicPath, renderPublic } from "./public/site.js";
 import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
 import { FAVICON } from "./web/layout.js";
@@ -14,12 +14,16 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), on holdings-mcp's pattern.
- * Through Cloudflare every request needs a verified Access token; direct LAN requests don't.
+ * Direct LAN requests need nothing. Through Cloudflare, the public catalogue needs no sign-in and everything else
+ * needs a verified Access token.
  *   GET /health                 version, counts, errors, and what the last deploy installed
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
- *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
- * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
+ *   GET /admin[/papers|/intake] the admin pages (read only); /intake redirects there
+ *   GET /, /papers, /papers/<key>, /site.json, /api/public/citekeys
+ *                               with PAPERS_PUBLIC=catalogue, the public catalogue (src/public/site.ts); without it,
+ *                               / redirects to /admin
+ * PAPERS_PUBLIC_PORT optionally adds a listener that serves the public catalogue and nothing else.
  */
 
 export interface ServeOptions {
@@ -45,10 +49,15 @@ export function health(s: Stores) {
 export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server> {
   const access = options.access ?? requestAccessConfig(process.env, ["papers-mcp", "papers-mcp.localdomain"]);
   const json = { "content-type": "application/json", "cache-control": "no-store" };
+  const catalogue = s.config.public.level === "catalogue" ? publicStore(s.config.public.file) : null;
+  const isPublic = (pathname: string) => catalogue !== null && isPublicPath(pathname);
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
-      const who = await authorizeRequest(req, url.pathname, access, options.accessKeys);
+      const who = await authorizeRequest(req, url.pathname, access, options.accessKeys, isPublic);
+      // The catalogue first: it's all an anonymous visitor through the tunnel may reach. On the LAN or signed in,
+      // the pages say they're a preview.
+      if (catalogue && isPublic(url.pathname)) return sendPublic(req, res, catalogue(), url, who.via !== "public");
       if (url.pathname === "/health") return void res.writeHead(200, json).end(JSON.stringify(health(s)));
       if (url.pathname.startsWith("/api/")) {
         if (who.via !== "lan") return void res.writeHead(404, json).end(JSON.stringify({ error: "Not found." }));
@@ -130,23 +139,28 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<st
   return null;
 }
 
+/** A public catalogue page from the snapshot, or a 404 when the path isn't one. */
+function sendPublic(req: http.IncomingMessage, res: http.ServerResponse, db: Parameters<typeof renderPublic>[0], url: URL, preview: boolean): void {
+  if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
+  const out = renderPublic(db, url, preview);
+  if (!out) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found.");
+  const headers: Record<string, string> = {
+    ...PAGE_HEADERS, "content-type": out.type, "cache-control": preview ? "no-store" : "public, max-age=300",
+    ...(out.etag ? { etag: out.etag } : {}), ...out.headers,
+  };
+  if (out.etag && req.headers["if-none-match"] === out.etag) return void res.writeHead(304, { etag: out.etag }).end();
+  res.writeHead(out.status, headers).end(req.method === "HEAD" ? undefined : out.body);
+}
+
 /**
- * The public catalogue's own listener: the pages src/public/site.ts renders from the snapshot, and nothing
- * else, with no sign-in. Point the public hostname here, never at the main port.
+ * An optional listener (PAPERS_PUBLIC_PORT) for the public catalogue alone, with no sign-in: the pages
+ * src/public/site.ts renders from the snapshot, and nothing else. The main port serves the same pages at /.
  */
 export function servePublic(s: Stores, host: string, port: number): Promise<http.Server> {
   const store = publicStore(s.config.public.file);
   const server = http.createServer((req, res) => {
     try {
-      const url = new URL(req.url ?? "/", "http://localhost");
-      if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
-      const out = renderPublic(store(), url);
-      if (!out) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found.");
-      const headers: Record<string, string> = {
-        ...PAGE_HEADERS, "content-type": out.type, "cache-control": "public, max-age=300", ...(out.etag ? { etag: out.etag } : {}), ...out.headers,
-      };
-      if (out.etag && req.headers["if-none-match"] === out.etag) return void res.writeHead(304, { etag: out.etag }).end();
-      res.writeHead(out.status, headers).end(req.method === "HEAD" ? undefined : out.body);
+      sendPublic(req, res, store(), new URL(req.url ?? "/", "http://localhost"), false);
     } catch (error) {
       console.error(error);
       if (!res.headersSent) res.writeHead(500).end();

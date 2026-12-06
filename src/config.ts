@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
  *   PAPERS_PUBLIC             none (the default) or catalogue
  *   PAPERS_PUBLIC_TITLE       the site's name (Papers)
  *   PAPERS_PUBLIC_URL         its public address, given in site.json (https://papers.majerus.us)
- *   PAPERS_PUBLIC_PORT        the listener that serves only the public pages (8001; off for none)
+ *   PAPERS_PUBLIC_PORT        an extra listener that serves only the public pages (off; the main port serves them at /)
  *   PAPERS_PUBLIC_DB          the snapshot the public pages read (public.db beside data.db)
  *   PAPERS_PUBLIC_HOLDINGS    the public holdings site, linked from each paper (https://holdings.majerus.us)
  *   PAPERS_SITE_LINKS         other public sites to link to, comma-separated
@@ -93,11 +93,11 @@ const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()
 function publicConfig(env: NodeJS.ProcessEnv, dataDb: string): PublicConfig {
   const level = value(env, "PAPERS_PUBLIC") ?? "none";
   if (level !== "none" && level !== "catalogue") throw new Error(`PAPERS_PUBLIC is ${level}; use none or catalogue.`);
-  const port = value(env, "PAPERS_PUBLIC_PORT") ?? "8001";
+  const port = value(env, "PAPERS_PUBLIC_PORT") ?? "off";
   return {
     level, title: value(env, "PAPERS_PUBLIC_TITLE") ?? "Papers", url: (value(env, "PAPERS_PUBLIC_URL") ?? "").replace(/\/$/, ""),
     file: value(env, "PAPERS_PUBLIC_DB") ?? join(dirname(dataDb), "public.db"),
-    port: port.toLowerCase() === "off" ? null : Number(port),
+    port: /^(?:off|none)$/i.test(port) ? null : Number(port),
     links: list(value(env, "PAPERS_SITE_LINKS")),
     holdings: value(env, "PAPERS_PUBLIC_HOLDINGS")?.replace(/\/$/, "") ?? null,
     excludeTags: env.PAPERS_EXCLUDE_TAGS === undefined ? ["private"] : list(env.PAPERS_EXCLUDE_TAGS),
