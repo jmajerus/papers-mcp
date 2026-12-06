@@ -66,7 +66,11 @@ async function pushEnv() {
   const names = ENV_NAMES.filter((n) => process.env[n]?.trim());
   if (!names.length) throw new Error(`None of ${ENV_NAMES.join(", ")} is set in .env.`);
   console.log(`Setting ${names.join(", ")} on the server; leaving ${ENV_NAMES.filter((n) => !names.includes(n)).join(", ") || "nothing else"} as it is.`);
-  const encoded = Buffer.from(`${names.map((n) => `${n}=${process.env[n].trim()}`).join("\n")}\n`).toString("base64");
+  // The file is sourced by bash (deploys, the CLI wrapper) and read by systemd: single quotes keep a value literal for
+  // both, and a value that could break out of them is refused rather than escaped.
+  const unsafe = names.find((n) => /['\\\n\r]/.test(process.env[n].trim()));
+  if (unsafe) throw new Error(`${unsafe} contains a quote, backslash, or line break, which /etc/papers-mcp/env can't hold safely.`);
+  const encoded = Buffer.from(`${names.map((n) => `${n}='${process.env[n].trim()}'`).join("\n")}\n`).toString("base64");
   await runAsRoot(`
 set -euo pipefail
 f=/etc/papers-mcp/env

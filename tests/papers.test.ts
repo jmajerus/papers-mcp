@@ -129,6 +129,10 @@ describe("tools", () => {
     expect(searchPapers(s, { query: "overqualification", author: "Nobody" }).results).toHaveLength(0);
   });
 
+  it("refuses a reversed range", () => {
+    expect(() => readPaper(s, { paper: "PAPER001", file_page: 3, end_file_page: 2 })).toThrow(/ends \(file_page 2\) before it starts/);
+  });
+
   it("reads by printed page", () => {
     const text = readPaper(s, { paper: "vaisey2006education", page_label: "348" });
     expect(text).toContain("— file_page 2 · page 348 —");
@@ -149,6 +153,8 @@ describe("tools", () => {
 
   it("says a scan has no text layer", () => {
     expect(readPaper(s, { paper: "PAPER002" })).toContain("no text layer");
+    // Its few stray characters aren't searchable, as status and the feed say.
+    expect(searchPapers(s, { query: "x" }).results).toHaveLength(0);
     expect((paperOutline(s, "PAPER002") as { pdfs: { status: string }[] }).pdfs[0].status).toBe("no_text");
   });
 

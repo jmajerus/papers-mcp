@@ -102,7 +102,7 @@ export function ftsQuery(query: string): string {
 export interface SearchArgs { query: string; paper?: string; author?: string; venue?: string; item_type?: string; year_from?: number; year_to?: number; limit?: number; advanced?: boolean }
 
 export function searchPapers(s: Stores, args: SearchArgs) {
-  const where = ["passages MATCH ?", "i.trashed = 0", "a.trashed = 0"];
+  const where = ["passages MATCH ?", "i.trashed = 0", "a.trashed = 0", "f.status = 'indexed'"];
   const params: unknown[] = [args.advanced ? args.query : ftsQuery(args.query)];
   if (args.paper) { where.push("i.key = ?"); params.push(resolvePaper(s, args.paper).key); }
   if (args.author) { where.push("i.creators LIKE ?"); params.push(`%${args.author}%`); }
@@ -115,7 +115,7 @@ export function searchPapers(s: Stores, args: SearchArgs) {
   try {
     rows = s.db.prepare(`SELECT i.*, p.attachment_key, p.page_index, pg.label, pg.section, snippet(passages, 0, '«', '»', '…', 32) AS snippet
       FROM passages p JOIN pages pg ON pg.attachment_key = p.attachment_key AND pg.page_index = p.page_index
-      JOIN attachments a ON a.key = p.attachment_key JOIN items i ON i.key = a.parent_key
+      JOIN attachments a ON a.key = p.attachment_key JOIN items i ON i.key = a.parent_key JOIN files f ON f.attachment_key = p.attachment_key
       WHERE ${where.join(" AND ")} ORDER BY bm25(passages) LIMIT ?`).all(...params) as typeof rows;
   } catch (error) {
     if (args.advanced) throw new ToolError(`FTS5 refused the query: ${(error as Error).message}`);
@@ -153,7 +153,8 @@ export function readPaper(s: Stores, args: ReadArgs): string {
     last = args.end_page_label ? pageByLabel(s, key, args.end_page_label) : args.end_file_page ?? first;
   }
   if (first < 1 || first > file.page_count) throw new ToolError(`file_page ${first} is outside 1–${file.page_count}.`);
-  last = Math.min(Math.max(last, first), file.page_count);
+  if (last < first) throw new ToolError(`The range ends (file_page ${last}) before it starts (file_page ${first}).`);
+  last = Math.min(last, file.page_count);
   const max = args.max_chars ?? 12000;
   const pages = s.db.prepare("SELECT page_index, label, section, text FROM pages WHERE attachment_key = ? AND page_index BETWEEN ? AND ? ORDER BY page_index")
     .all(key, first - 1, last - 1) as PageRow[];
