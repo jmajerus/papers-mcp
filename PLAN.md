@@ -40,6 +40,7 @@ This adds a row to holdings-mcp's ownership table:
 | Identity | The Zotero item is the paper. A PDF is a copy of it, wherever it lives, as for books (Zotero item = edition, Calibre UUID = copy). No new ids. |
 | Text sources | 1. Zotero attachments (stored files, not linked files). 2. Paperless-ngx documents tagged as papers, which become Zotero attachments on intake. Papers now in Calibre stay with corpus-mcp until someone moves them (see *Intake*). |
 | Writes | None directly. zotero-mcp stays the one path that writes to Zotero: papers-mcp prepares a filing (item metadata, the PDF, the staging collection) and sends it through zotero-mcp's LAN endpoint once a person approves it, or returns the ready calls to an agent. It never writes to Paperless or Calibre. |
+| File storage | Zotero file sync uses WebDAV on a LAN LXC (`zotero-webdav.localdomain`). See *Zotero file storage*. |
 | Index | SQLite with FTS5, derived from the files and rebuildable. A small `data.db` for what can't be rebuilt: pinned page labels and the intake queue's decisions. |
 | Shared code | PDF text extraction (MuPDF WASM), printed page labels, chunking, and the web Reader move out of corpus-mcp into a shared package in corpus-mcp's `packages/`, as `@jmajerus/citekey` did. Both servers use it; neither copies it. |
 | Runtime | A systemd service on its own LXC (`papers-mcp.localdomain`, port 8000), with its own Cloudflare Access application, added to the Authoring MCP portal. Same `authoring` login as the other LXCs. |
@@ -47,19 +48,22 @@ This adds a row to holdings-mcp's ownership table:
 
 ## Zotero file storage
 
-Zotero file sync can be set up however suits papers-mcp. papers-mcp needs
-read access to every stored attachment. People need Zotero's reader on every
-device.
+Decided 2026-12-06: Zotero file sync uses WebDAV on a LAN LXC,
+`zotero-webdav.localdomain`. papers-mcp needs read access to every stored
+attachment, and people need Zotero's reader on every device.
 
-| Option | papers-mcp reads files | Reading on devices | Cost and limits |
-|---|---|---|---|
-| **WebDAV on a LAN LXC** (recommended) | Directly from the WebDAV folder (one `<key>.zip` per attachment), no network round trip. zotero-mcp already downloads from WebDAV. | Desktop and the iOS/Android apps, through a tunnel hostname with WebDAV basic auth (Cloudflare Access can't sit in front of the Zotero apps). Not the zotero.org web library's reader. | Free, no quota; files stay on the LAN and in Proxmox backups. |
-| zotero.org storage | Through the Web API's file download, with the API key. | Everywhere, including the web library's reader. | Paid by quota; files held by Zotero. |
+| | |
+|---|---|
+| Server | Apache with `mod_dav` on its own LXC. Zotero keeps a `<key>.zip` and a `<key>.prop` per attachment in the `zotero/` folder. |
+| papers-mcp | Reads the folder over the LAN with a read-only login, fetching only the files whose ETag has changed. |
+| zotero-mcp | Reads and writes the folder with Zotero's login. It already downloads attachments from WebDAV and uploads the ones it attaches. |
+| Devices | Desktop and the iOS/Android apps, through the tunnel hostname `zotero-webdav.majerus.us` with WebDAV basic auth. Cloudflare Access can't sit in front of the Zotero apps. The zotero.org web library's reader can't open these files. |
+| Cost | Free, with no quota. Files stay on the LAN and in Proxmox backups. |
 
-The recommendation is WebDAV: papers are the growth area, and a quota would
-put a price on adding them, which is the problem this server is meant to
-solve. If the web library's reader turns out to matter, zotero.org storage
-can be switched on later; papers-mcp reads either.
+Papers are the growth area, and a storage quota would put a price on adding
+them, which is the problem this server is meant to solve. The LXC, the
+server's setup, and the steps for switching Zotero over are in
+[docs/zotero-webdav.md](docs/zotero-webdav.md).
 
 ## Tools (first draft)
 
@@ -158,8 +162,6 @@ venue) links to both readers.
 
 ## Open questions
 
-- **File storage.** WebDAV as recommended, or zotero.org storage? Decide
-  before stage 1.
 - **Paperless.** The tag or document type that marks a paper, and a
   read-only API token for papers-mcp.
 - **Writing through zotero-mcp.** Does zotero-mcp's LAN endpoint take a
