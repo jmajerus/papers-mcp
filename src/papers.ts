@@ -14,7 +14,7 @@ export class ToolError extends Error {}
 export interface Stores { db: DB; data: DB; config: Config }
 
 export interface ItemRow { key: string; item_type: string; title: string; creators: string; year: number | null; venue: string | null; doi: string | null; citekey: string | null; pages: string | null; trashed: number }
-interface FileRow {
+export interface FileRow {
   attachment_key: string; filename: string | null; status: string | null; error: string | null; page_count: number | null;
   label_source: string | null; numbering: string | null; quality: string | null; md5: string | null; date_added: string | null;
 }

@@ -134,6 +134,37 @@ export async function syncZotero(db: DB, config: ZoteroConfig): Promise<SyncResu
   }
 }
 
+/**
+ * The library's collections, refetched whole when the library version has moved since they were last fetched
+ * (there are few). Returns false, keeping what was stored, when the API in use doesn't serve them: holdings-mcp's
+ * mirror answers 404.
+ */
+export async function syncCollections(db: DB, config: ZoteroConfig): Promise<boolean> {
+  const version = getMeta(db, "zotero_version") ?? "0";
+  if (getMeta(db, "collections_version") === version) return true;
+  const all: { key: string; data: { name?: string; parentCollection?: string | false } }[] = [];
+  for (let start = 0; ; ) {
+    let got;
+    try {
+      got = await zoteroGet(config, "collections", { format: "json", limit: 100, start });
+    } catch (error) {
+      if (/answered 404/.test((error as Error).message)) return false;
+      throw error;
+    }
+    const page = got.body as typeof all;
+    all.push(...page);
+    start += page.length;
+    if (!page.length || start >= Number(got.headers.get("total-results") ?? start)) break;
+  }
+  const insert = db.prepare("INSERT INTO collections (key, name, parent_key) VALUES (?, ?, ?)");
+  db.transaction(() => {
+    db.prepare("DELETE FROM collections").run();
+    for (const c of all) insert.run(c.key, c.data.name ?? c.key, c.data.parentCollection || null);
+    setMeta(db, "collections_version", version);
+  })();
+  return true;
+}
+
 /** The PDF attachments papers-mcp indexes: stored files (not links) under a paper item, neither trashed. */
 export interface PaperPdf { key: string; parent_key: string; filename: string | null; md5: string | null }
 

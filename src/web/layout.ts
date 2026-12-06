@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * The frame every page shares, admin and public: the suite's theme tokens (as corpus-mcp's admin and
  * catalogue use them), a top bar with navigation, and the favicon. Pages are plain HTML strings.
@@ -63,6 +65,7 @@ code { font-size: 0.85rem; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
 input[type=search], select { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.9rem; min-width: 0; }
 input[type=search] { flex: 1; max-width: 32rem; }
+a.button { display: inline-block; border-radius: 6px; padding: 6px 14px; background: var(--accent); color: var(--accent-text); text-decoration: none; font-size: 0.9rem; }
 button { border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 0.9rem; background: var(--surface); color: var(--text); }
 .empty { color: var(--muted); padding: 20px 0; }
 .papers { list-style: none; padding: 0; margin: 0; }
@@ -87,13 +90,20 @@ export interface Frame {
   current: string;
   banner?: string;
   who?: string;
+  /** Extra CSS, after the shared CSS. */
+  css?: string;
+  /** A script for the end of the body; the page's CSP must allow it (scriptHash). */
+  script?: string;
 }
+
+/** The CSP source that allows exactly this inline script. */
+export const scriptHash = (script: string) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`;
 
 /** A whole page: the top bar with the site's name and navigation, then the body. */
 export function frame(f: Frame, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${f.title ? `${esc(f.title)} · ` : ""}${esc(f.site)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}</style></head><body>
+<title>${f.title ? `${esc(f.title)} · ` : ""}${esc(f.site)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}${f.css ?? ""}</style></head><body>
 <header class="topbar"><div class="topbar-inner"><a class="brand" href="${esc(f.nav[0]?.[1] ?? "/")}">${esc(f.site)}</a><nav class="nav">
 ${f.nav.map(([label, href]) => `<a href="${esc(href)}"${href === f.current ? ' aria-current="page"' : ""}>${esc(label)}</a>`).join("")}
-</nav>${f.who ? `<span class="who">${esc(f.who)}</span>` : ""}</div></header>${f.banner ?? ""}<main>${body}</main></body></html>`;
+</nav>${f.who ? `<span class="who">${esc(f.who)}</span>` : ""}</div></header>${f.banner ?? ""}<main>${body}</main>${f.script ? `<script>${f.script}</script>` : ""}</body></html>`;
 }

@@ -2,7 +2,7 @@ import { now, setMeta } from "./db.js";
 import { publishSnapshot } from "./public/snapshot.js";
 import { type IndexResult, indexPapers } from "./indexer.js";
 import type { Stores } from "./papers.js";
-import { type SyncResult, syncZotero } from "./zotero.js";
+import { type SyncResult, syncCollections, syncZotero } from "./zotero.js";
 
 /** One refresh: sync from Zotero, then index what changed. Errors are recorded for status, not thrown. */
 export async function refresh(s: Stores, log: (text: string) => void = () => {}): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
@@ -10,6 +10,8 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {})
   try {
     out.sync = await syncZotero(s.db, s.config.zotero);
     log(`Zotero: ${out.sync.full ? "full" : "incremental"} sync, ${out.sync.fetched} fetched, ${out.sync.removed} removed, version ${out.sync.version}.\n`);
+    // Only the papers list's filter needs them, so a failure here is logged and nothing more.
+    await syncCollections(s.db, s.config.zotero).catch((error: Error) => log(`Zotero collections not fetched: ${error.message}\n`));
   } catch (error) {
     // Index what the last sync knew: the files may still have changed.
     out.error = (error as Error).message;

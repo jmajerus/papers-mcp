@@ -1,13 +1,15 @@
 import { intakePage, intakeWorklist } from "../intake.js";
 import { type Stores, papersStatus } from "../papers.js";
 import { esc, frame, num } from "./layout.js";
+import { collectionChoices } from "./reading.js";
 
 /**
  * The admin pages, on the main port (the LAN, or Cloudflare Access through the tunnel): everything papers-mcp
  * knows, for a person. They read the index and data.db and change nothing.
  *
  *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue
- *   /admin/papers    every paper with its PDFs' state, page-label source, and problems
+ *   /admin/papers    every paper with its PDFs' state, page-label source, and problems; filters by collection,
+ *                    year, and venue; links to each paper's page and the Reader (src/web/reading.ts)
  *   /admin/intake    the intake worklist (what intake_worklist returns)
  */
 
@@ -15,8 +17,8 @@ export interface AdminContext { who?: string; publicUrl?: string | null; publicP
 
 const NAV: [string, string][] = [["Dashboard", "/admin"], ["Papers", "/admin/papers"], ["Intake", "/admin/intake"]];
 
-const page = (c: AdminContext, title: string, current: string, body: string) =>
-  frame({ site: "Papers admin", title, nav: NAV, current, who: c.who }, body);
+export const page = (c: AdminContext, title: string, current: string, body: string, extra: { css?: string; script?: string } = {}) =>
+  frame({ site: "Papers admin", title, nav: NAV, current, who: c.who, ...extra }, body);
 
 const ago = (iso: string | null) => {
   if (!iso) return "never";
@@ -25,7 +27,7 @@ const ago = (iso: string | null) => {
 };
 
 const STATUS_BADGE: Record<string, string> = { indexed: "good", no_text: "warn", missing: "warn", failed: "bad" };
-const badge = (status: string | null) => `<span class="badge ${STATUS_BADGE[status ?? ""] ?? ""}">${esc(status ?? "not indexed yet")}</span>`;
+export const badge = (status: string | null) => `<span class="badge ${STATUS_BADGE[status ?? ""] ?? ""}">${esc(status ?? "not indexed yet")}</span>`;
 
 const rows = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `<div><span>${esc(k)}</span><span>${num(v)}</span></div>`).join("") || '<div><span class="note">none</span></div>';
 
@@ -51,7 +53,7 @@ ${errors.length ? `<div class="card" style="border-color:var(--danger)"><h3>Erro
 }
 
 interface PaperRow {
-  key: string; citekey: string | null; title: string; year: number | null; item_type: string; doi: string | null;
+  key: string; citekey: string | null; title: string; year: number | null; venue: string | null; item_type: string; doi: string | null;
   attachment: string | null; status: string | null; error: string | null; page_count: number | null; label_source: string | null;
 }
 
@@ -66,26 +68,54 @@ const SHOW: Record<string, [string, string]> = {
 export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams): string {
   const show = SHOW[params.get("show") ?? ""] ? params.get("show")! : "pdf";
   const q = (params.get("q") ?? "").trim().slice(0, 200);
+  const collection = (params.get("collection") ?? "").trim();
+  const year = Number.parseInt(params.get("year") ?? "", 10) || null;
+  const venue = (params.get("venue") ?? "").trim().slice(0, 300);
   const args: unknown[] = [];
-  let search = "";
+  let where = "";
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    search = "AND (i.title LIKE ? ESCAPE '\\' OR i.creators LIKE ? ESCAPE '\\' OR i.citekey LIKE ? ESCAPE '\\' OR i.key = ? OR i.doi LIKE ? ESCAPE '\\')";
+    where += " AND (i.title LIKE ? ESCAPE '\\' OR i.creators LIKE ? ESCAPE '\\' OR i.citekey LIKE ? ESCAPE '\\' OR i.key = ? OR i.doi LIKE ? ESCAPE '\\')";
     args.push(like, like, like, q, like);
   }
-  const list = s.db.prepare(`SELECT i.key, i.citekey, i.title, i.year, i.item_type, i.doi, a.key AS attachment, f.status, f.error, f.page_count, f.label_source
+  if (collection) {
+    where += " AND EXISTS (SELECT 1 FROM json_each(i.data, '$.collections') WHERE value = ?)";
+    args.push(collection);
+  }
+  if (year) {
+    where += " AND i.year = ?";
+    args.push(year);
+  }
+  if (venue) {
+    where += " AND i.venue = ?";
+    args.push(venue);
+  }
+  const list = s.db.prepare(`SELECT i.key, i.citekey, i.title, i.year, i.venue, i.item_type, i.doi, a.key AS attachment, f.status, f.error, f.page_count, f.label_source
     FROM items i LEFT JOIN attachments a ON a.parent_key = i.key AND a.trashed = 0 AND a.content_type = 'application/pdf' AND a.link_mode IN ('imported_file', 'imported_url')
     LEFT JOIN files f ON f.attachment_key = a.key
-    WHERE i.trashed = 0 AND ${SHOW[show][1]} ${search} ORDER BY i.citekey IS NULL, i.citekey, i.title LIMIT 1000`).all(...args) as PaperRow[];
+    WHERE i.trashed = 0 AND ${SHOW[show][1]} ${where} ORDER BY i.citekey IS NULL, i.citekey, i.title LIMIT 1000`).all(...args) as PaperRow[];
+  const keep = { ...(q ? { q } : {}), ...(collection ? { collection } : {}), ...(year ? { year: String(year) } : {}), ...(venue ? { venue } : {}) };
   const tabs = Object.entries(SHOW).map(([k, [label]]) => {
-    const p = new URLSearchParams({ show: k, ...(q ? { q } : {}) });
+    const p = new URLSearchParams({ show: k, ...keep });
     return k === show ? `<strong>${label}</strong>` : `<a href="/admin/papers?${esc(p.toString())}">${label}</a>`;
   }).join(" · ");
+  const option = (value: string, label: string, selected: boolean) => `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
+  const collections = collectionChoices(s);
+  const years = s.db.prepare("SELECT DISTINCT year FROM items WHERE trashed = 0 AND year IS NOT NULL ORDER BY year DESC").pluck().all() as number[];
+  const venues = s.db.prepare("SELECT venue, COUNT(*) AS n FROM items WHERE trashed = 0 AND venue IS NOT NULL GROUP BY venue ORDER BY venue COLLATE NOCASE").all() as { venue: string; n: number }[];
+  const filters = `<form class="filters" method="get"><input type="hidden" name="show" value="${esc(show)}">
+<input type="search" name="q" value="${esc(q)}" placeholder="Title, author, citekey, key, or DOI" aria-label="Search">
+${collections.length ? `<select name="collection" aria-label="Collection">${option("", "Any collection", !collection)}${collections.map((k) => option(k.key, `${k.path} (${num(k.papers)})`, k.key === collection)).join("")}</select>` : ""}
+<select name="year" aria-label="Year">${option("", "Any year", !year)}${years.map((y) => option(String(y), String(y), y === year)).join("")}</select>
+<select name="venue" aria-label="Venue">${option("", "Any venue", !venue)}${venues.map((v) => option(v.venue, `${v.venue} (${num(v.n)})`, v.venue === venue)).join("")}</select>
+<button>Show</button>${Object.keys(keep).length ? ` <a href="/admin/papers?show=${esc(show)}">Clear</a>` : ""}</form>`;
+  const paperLink = (r: PaperRow) => `/admin/papers/${encodeURIComponent(r.key)}`;
   const body = `<h1>Papers</h1><p class="sub">${num(list.length)} shown. ${tabs}</p>
-<form class="filters" method="get"><input type="hidden" name="show" value="${esc(show)}"><input type="search" name="q" value="${esc(q)}" placeholder="Title, author, citekey, key, or DOI" aria-label="Search"><button>Search</button></form>
-${list.length ? `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year</th><th>Title</th><th>Type</th><th>PDF</th><th class="num">Pages</th><th>Labels</th></tr></thead><tbody>${list.map((r) =>
-    `<tr><td><code>${esc(r.citekey ?? r.key)}</code></td><td>${esc(r.year)}</td><td>${esc(r.title)}${r.doi ? ` <a class="note" href="https://doi.org/${esc(r.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""))}">DOI</a>` : ""}</td><td>${esc(r.item_type)}</td>
-<td>${r.attachment ? `${badge(r.status)}${r.error ? `<div class="note">${esc(r.error)}</div>` : ""}` : '<span class="note">none</span>'}</td><td class="num">${r.page_count ?? ""}</td><td>${esc(r.label_source ?? "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No papers.</p>'}`;
+${filters}
+${list.length ? `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year</th><th>Title</th><th>Venue</th><th>PDF</th><th class="num">Pages</th><th>Labels</th><th></th></tr></thead><tbody>${list.map((r) =>
+    `<tr><td><a href="${esc(paperLink(r))}"><code>${esc(r.citekey ?? r.key)}</code></a></td><td>${esc(r.year)}</td><td>${esc(r.title)}${r.doi ? ` <a class="note" href="https://doi.org/${esc(r.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""))}">DOI</a>` : ""}</td><td>${esc(r.venue ?? "")}</td>
+<td>${r.attachment ? `${badge(r.status)}${r.error ? `<div class="note">${esc(r.error)}</div>` : ""}` : '<span class="note">none</span>'}</td><td class="num">${r.page_count ?? ""}</td><td>${esc(r.label_source ?? "")}</td>
+<td>${r.attachment && r.status === "indexed" ? `<a href="/admin/papers/${esc(encodeURIComponent(r.attachment))}/read">Read</a>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No papers.</p>'}`;
   return page(c, "Papers", "/admin/papers", body);
 }
 
