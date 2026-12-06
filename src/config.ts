@@ -12,6 +12,8 @@
  *   PAPERS_WEBDAV_USERNAME    papers (the read-only login)
  *   PAPERS_WEBDAV_PASSWORD
  *   PAPERS_HOLDINGS_URL       holdings-mcp, for CSL JSON (http://holdings-mcp.localdomain:8000)
+ *   PAPERS_STAGING_COLLECTION where filed papers go in Zotero (Papers MCP/Staging)
+ *   PAPERS_CONTACT_EMAIL      optional: sent to Crossref and OpenAlex as mailto, and enables Unpaywall, which needs one
  *   PAPERS_HOST, PAPERS_PORT  where serve listens (0.0.0.0:8000)
  *   PAPERS_REFRESH_SECONDS    how often serve syncs and indexes (600; 0 for only at start)
  *   ACCESS_TEAM_DOMAIN        Cloudflare Access team, to verify tokens through the tunnel
@@ -24,6 +26,8 @@ export interface Config {
   zotero: { apiBase: string; library: string; apiKey?: string };
   webdav: { url: string; username: string; password: string } | null;
   holdingsUrl: string | null;
+  stagingCollection: string;
+  contactEmail?: string;
   host: string;
   port: number;
   refreshSeconds: number;
@@ -47,6 +51,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     webdav: webdavUrl && username && password ? { url: webdavUrl.replace(/\/?$/, "/"), username, password } : null,
     holdingsUrl: holdings.toLowerCase() === "off" ? null : holdings.replace(/\/$/, ""),
+    stagingCollection: value(env, "PAPERS_STAGING_COLLECTION") ?? "Papers MCP/Staging",
+    contactEmail: value(env, "PAPERS_CONTACT_EMAIL"),
     host: value(env, "PAPERS_HOST") ?? "0.0.0.0",
     port: Number(value(env, "PAPERS_PORT") ?? 8000),
     refreshSeconds: Number(value(env, "PAPERS_REFRESH_SECONDS") ?? 600),

@@ -175,6 +175,13 @@ Paperless.
    paper searchable. It also finds PDFs for papers already in Zotero: an
    item with a DOI and no PDF gets its open-access copy (Unpaywall, arXiv)
    attached through zotero-mcp, after approval, as a new paper's would be.
+   Decided 2026-12-06: an agent files. `file_paper` returns the zotero-mcp
+   calls and an agent the owner approves makes them, so papers-mcp holds no
+   Zotero credential and the intake page is read-only. For papers already in
+   Zotero, zotero-mcp's `zotero_attach_file` gained `open_access: true` (fork
+   branch `feat/attach-open-access`, on the LAN build). First check, on
+   2026-12-06: of the papers without a PDF, 64 have a free copy per OpenAlex,
+   57 have none known, 4 DOIs are unknown to OpenAlex.
 3. **Reading.** The papers list (search; filter by collection, year, venue,
    and subject when present) and the read view from the shared Reader,
    linking to Zotero's reader too.
@@ -192,10 +199,9 @@ Paperless.
 
 - **Paperless.** The tag or document type that marks a paper, and a
   read-only API token for papers-mcp.
-- **Writing through zotero-mcp.** Does zotero-mcp's LAN endpoint take a
-  service token for server-to-server calls, or does a person's agent session
-  file every paper? The second keeps the rule simple, but makes Paperless
-  intake a two-step chore.
+- **Writing through zotero-mcp.** Decided for stage 2: an agent session
+  files (see *Stages*). Revisit at stage 4, where a service token for
+  server-to-server calls would spare Paperless intake its two steps.
 - **Semantic search.** The zotero-mcp fork has `zotero_semantic_search`
   (ChromaDB), which isn't enabled on the LAN server. It finds papers, not
   cited passages. Turn it on alongside stage 1, or add embeddings here later

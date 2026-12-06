@@ -3,7 +3,9 @@
 An [MCP](https://modelcontextprotocol.io/) server that lets an AI agent search, read, and cite the
 scholarly papers in a Zotero library (journal articles, conference papers, reports, preprints, theses,
 book chapters) by the text of their PDFs, and cite them with the Zotero record and the page numbers the
-paper prints.
+paper prints. It also brings papers in: it looks one up by DOI, arXiv id, PMID, or reference, finds its
+open-access PDF, and prepares the calls that file it in Zotero through
+[zotero-mcp](https://github.com/jmajerus/zotero-mcp), which an agent makes once the owner approves.
 
 It is part of an authoring suite with
 [corpus-mcp](https://github.com/jmajerus/corpus-mcp) (books in Calibre),
@@ -26,6 +28,10 @@ and its tests use made-up PDFs. See [PLAN.md](PLAN.md) for the plan and its stag
 | `render_page` | A page as a PNG, for figures and tables and to check a printed number |
 | `cite_passage` | CSL JSON from the Zotero record (through holdings-mcp) and a locator with the printed pages |
 | `pin_page_labels` | Record a PDF's printed numbering when the labels are wrong |
+| `identify_paper` | Metadata for a DOI, arXiv id, PMID, or pasted reference; whether Zotero has it; whether a free PDF exists |
+| `file_paper` | The zotero-mcp calls that file papers in the staging collection, or attach a free PDF to a paper already in Zotero |
+| `intake_worklist` | Papers in Zotero without a PDF, by whether a free copy exists, and lookups waiting on a person |
+| `refresh` | Sync and index now, after filing |
 | `status` | Papers, PDFs, what couldn't be read and why, and the last sync and index |
 
 ## Page labels
@@ -37,6 +43,19 @@ Each PDF's labels come from, in order: a pinned numbering; the PDF's own labels 
 Zotero's page range when it spans exactly the file's pages; else the file positions, which the tools flag.
 When the folios disagree with Zotero's range, the file is often another version than the record (a
 preprint, an author manuscript, a translation), and `cite_passage` says so.
+
+## Intake
+
+papers-mcp never writes to Zotero. `file_paper` returns `zotero_add_item` calls (into `Papers MCP/Staging`,
+with `if_exists: "file"` so nothing is duplicated) and `zotero_attach_file` calls with `open_access: true`
+(a [zotero-mcp fork](https://github.com/jmajerus/zotero-mcp/tree/feat/attach-open-access) option that finds an
+existing item's free PDF from its DOI). An agent shows the owner what will be filed and makes the calls.
+A pasted reference is filed only once a person confirms its DOI. The intake page (`/intake`) shows the
+worklist and changes nothing.
+
+Lookups use Crossref, OpenAlex, arXiv, and PubMed with a generic user agent and no contact details. Setting
+`PAPERS_CONTACT_EMAIL` sends one to Crossref and OpenAlex (their faster pools) and turns on Unpaywall, which
+requires one.
 
 ## Sources
 
@@ -67,9 +86,9 @@ npm run deploy                  # build, test, install a release, health-check, 
 ```
 
 On the server, log in as `authoring` and run `papers-mcp status`, `papers-mcp index`, or
-`papers-mcp reindex`. A nightly timer backs up `data.db` (the pinned labels; everything else rebuilds).
+`papers-mcp reindex`. A nightly timer backs up `data.db` (the pinned labels and the intake queue; everything else rebuilds).
 On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with text (with an ETag), and
-`POST /api/refresh` syncs and indexes now. After the first deploy, add a Cloudflare Access application for
+`POST /api/refresh` syncs and indexes now. `GET /intake` is the intake page (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.
 
 ## License
