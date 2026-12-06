@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set up Zotero's WebDAV file store on zotero-webdav.localdomain. Runs as root
 # (tools/zotero-webdav.sh sends it over SSH as authoring, through sudo).
-# Reads two lines on stdin: the zotero login's password, then the papers
+# Reads two lines on stdin (a file the wrapper copies over): the zotero login's password, then the papers
 # login's. Idempotent: rerunning it reinstalls the site and resets both
 # passwords, and never touches the files.
 set -euo pipefail
@@ -21,8 +21,8 @@ echo ok > /srv/zotero-webdav-health.txt
 
 install -d -m 0750 -g www-data /etc/zotero-webdav
 umask 027
-htpasswd -ciB /etc/zotero-webdav/htpasswd.new zotero <<<"$zotero_password" >/dev/null 2>&1
-htpasswd -iB /etc/zotero-webdav/htpasswd.new papers <<<"$papers_password" >/dev/null 2>&1
+printf %s "$zotero_password" | htpasswd -ciB /etc/zotero-webdav/htpasswd.new zotero >/dev/null 2>&1
+printf %s "$papers_password" | htpasswd -iB /etc/zotero-webdav/htpasswd.new papers >/dev/null 2>&1
 chgrp www-data /etc/zotero-webdav/htpasswd.new
 mv /etc/zotero-webdav/htpasswd.new /etc/zotero-webdav/htpasswd
 umask 022

@@ -25,11 +25,16 @@ papers=$(get PAPERS_WEBDAV_PASSWORD)
 export SSHPASS=$authoring
 ssh_opts=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 remote=/tmp/zotero-webdav-provision
-sshpass -e ssh "${ssh_opts[@]}" "authoring@$host" "rm -rf $remote && mkdir -p $remote"
+sshpass -e ssh "${ssh_opts[@]}" "authoring@$host" "rm -rf $remote && mkdir -m 700 -p $remote"
+# The WebDAV passwords travel as a file only authoring can read, never on a command line or stdin shared with
+# sudo (which may or may not read a password line).
+secrets=$(mktemp)
+trap 'rm -f "$secrets"' EXIT
+printf '%s\n%s\n' "$zotero" "$papers" > "$secrets"
 sshpass -e scp -q "${ssh_opts[@]}" deploy/zotero-webdav/provision.sh deploy/zotero-webdav/zotero-webdav.conf "authoring@$host:$remote/"
-# sudo -k forces sudo to read the first line, so the next two reach the script.
-printf '%s\n%s\n%s\n' "$authoring" "$zotero" "$papers" |
-  sshpass -e ssh "${ssh_opts[@]}" "authoring@$host" "sudo -k -S -p '' bash $remote/provision.sh; status=\$?; rm -rf $remote; exit \$status"
+sshpass -e scp -q "${ssh_opts[@]}" "$secrets" "authoring@$host:$remote/passwords"
+printf '%s\n' "$authoring" |
+  sshpass -e ssh "${ssh_opts[@]}" "authoring@$host" "sudo -S -p '' bash -c 'bash $remote/provision.sh < $remote/passwords'; status=\$?; rm -rf $remote; exit \$status"
 
 # Checks: health, each login's reach, and a write round trip as zotero.
 base="http://$host"
@@ -40,7 +45,9 @@ test_file="$base/zotero/zotero-provision-check.prop"
 check 200 "$(code "$base/health")" "health"
 check 401 "$(code -X PROPFIND -H 'Depth: 1' "$base/zotero/")" "no login is refused"
 check 207 "$(code -X PROPFIND -H 'Depth: 1' -u "papers:$papers" "$base/zotero/")" "papers can list"
-check 403 "$(code -X PUT --data-binary x -u "papers:$papers" "$test_file")" "papers can't write"
+# Apache answers a denied write by an authenticated user with 401 (log in as someone else), not 403.
+got=$(code -X PUT --data-binary x -u "papers:$papers" "$test_file"); [ "$got" = 403 ] && got=401
+check 401 "$got" "papers can't write"
 check 201 "$(code -X PUT --data-binary x -u "zotero:$zotero" "$test_file")" "zotero can write"
 check 200 "$(code -u "papers:$papers" "$test_file")" "papers can read"
 check 204 "$(code -X DELETE -u "zotero:$zotero" "$test_file")" "zotero can delete"
