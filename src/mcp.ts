@@ -1,15 +1,17 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { filePaper, identifyPaper, intakeWorklist } from "./intake.js";
 import { ToolError, type Stores, citePassage, paperOutline, papersStatus, pinPageLabels, readPaper, renderPaperPage, searchPapers } from "./papers.js";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 const INSTRUCTIONS = `Search, read, and cite the scholarly papers in the Zotero library (journal articles, conference papers, reports, preprints, theses, book chapters) by the text of their PDFs. Books are corpus-mcp's.
 A paper is its Zotero item: every tool takes its item key, its citekey (with or without @), or zotero:<library>/<key>.
 A page has two names: file_page, its 1-based position in the PDF, and page_label, the number printed on it, the one to cite. A journal article's first page is often printed 347, so never pass a printed number as file_page. get_paper_outline's page_labels says where the labels come from (pinned, pdf, inferred from the running heads and folios, zotero_pages, or file positions); when they are file positions, check a page with render_page and pin the numbering with pin_page_labels.
 Typical flow: search_papers → read_paper around a hit → cite_passage for the CSL JSON item (from the Zotero record) and a locator with the printed pages.
-Quotes are kept in quote-mcp; Zotero records are written only through zotero-mcp. This server writes nothing but pinned page numberings.`;
+To bring a paper in: identify_paper (a DOI, arXiv id, PMID, or pasted reference) → file_paper, which returns the zotero-mcp calls that file it in the staging collection with its free PDF, or attach a free PDF to a paper already in Zotero. Make those calls once the owner approves; papers-mcp indexes the PDF at its next refresh. intake_worklist lists the papers in Zotero with no PDF and the lookups waiting on a person.
+Quotes are kept in quote-mcp; Zotero records are written only through zotero-mcp. This server writes nothing but pinned page numberings and its intake queue.`;
 
 const json = (value: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }] });
 
@@ -29,7 +31,7 @@ const attachment = z.string().optional().describe("One of the paper's PDFs, by a
 const filePage = (what: string) => z.number().int().min(1).optional().describe(`${what}: the position in the PDF, 1-based (not the printed number)`);
 const pageLabel = (what: string) => z.string().min(1).optional().describe(`${what}, by the number printed on the page, instead of file_page`);
 
-export function createServer(s: Stores, accessEmail?: () => string | undefined): McpServer {
+export function createServer(s: Stores, accessEmail?: () => string | undefined, refreshNow?: () => Promise<void>): McpServer {
   const server = new McpServer({ name: "papers-mcp", version: VERSION }, { instructions: INSTRUCTIONS });
 
   server.registerTool("search_papers", {
@@ -111,6 +113,49 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined):
     },
     annotations: { title: "Pin a paper's page numbering", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (args) => run(() => pinPageLabels(s, args, accessEmail?.())));
+
+  const intakeWrite = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
+
+  server.registerTool("identify_paper", {
+    title: "Identify a paper",
+    description: "Look a paper up by a DOI, arXiv id, PubMed id (or a link to one), or a pasted reference. Returns its metadata (Crossref, OpenAlex, arXiv, or PubMed), whether Zotero already has it and with a PDF, whether a free copy exists (OpenAlex, or Unpaywall), and what file_paper would do. A pasted reference returns Crossref's candidates for a person to choose from. Files nothing; a reference or identifier with no match is kept on the intake worklist.",
+    inputSchema: { input: z.string().min(1).max(2000).describe('A DOI ("10.1145/3708319", a doi.org link), arXiv id ("2101.00001", arXiv:…, an arxiv.org link), PMID ("PMID 12345678"), or a pasted reference') },
+    annotations: { title: "Identify a paper", ...intakeWrite },
+  }, ({ input }) => run(() => identifyPaper(s, input, accessEmail?.())));
+
+  server.registerTool("file_paper", {
+    title: "Prepare filing calls",
+    description: `Prepare the zotero-mcp calls that bring papers in: for a paper not in Zotero, zotero_add_item into the staging collection ("${s.config.stagingCollection}") with its free PDF (if_exists: "file", so a duplicate is never made); for a paper in Zotero without a PDF (by item key, citekey, or identifier), zotero_attach_file with open_access: true. papers-mcp doesn't write to Zotero: show the owner what will be filed, then make the returned calls with zotero-mcp. A pasted reference is never filed until a person confirms its DOI; books are refused. skip: true takes the papers off the intake worklist instead.`,
+    inputSchema: {
+      papers: z.array(z.string().min(1).max(2000)).min(1).max(50).describe("DOIs, arXiv ids, PMIDs, or Zotero item keys / citekeys of papers already in Zotero"),
+      collection: z.string().optional().describe(`A Zotero collection path instead of "${s.config.stagingCollection}"`),
+      skip: z.boolean().optional().describe("Record these as not to be filed, so the worklist stops listing them"),
+      reason: z.string().max(500).optional().describe("Why they are skipped"),
+    },
+    annotations: { title: "Prepare filing calls", ...intakeWrite },
+  }, (args) => run(() => filePaper(s, args, accessEmail?.())));
+
+  server.registerTool("intake_worklist", {
+    title: "Intake worklist",
+    description: "What's waiting to come in: the papers in Zotero with no PDF, grouped by whether a free copy exists (free_copy, no_free_copy, not_checked, no_doi), and the lookups waiting on a person (references to confirm, identifiers with no record, filings prepared but not yet in Zotero with a PDF). check_open_access: true asks OpenAlex about DOIs not checked in 30 days first. The same list is on the /intake page.",
+    inputSchema: {
+      check_open_access: z.boolean().optional().describe("Check the DOIs not checked in 30 days for a free copy first (50 per OpenAlex request)"),
+      limit: z.number().int().min(1).max(500).optional().describe("Most papers per group (default 25)"),
+    },
+    annotations: { title: "Intake worklist", ...intakeWrite },
+  }, (args) => run(() => intakeWorklist(s, args)));
+
+  if (refreshNow) {
+    server.registerTool("refresh", {
+      title: "Refresh papers",
+      description: "Sync from Zotero and index new or changed PDFs now, rather than at the next scheduled refresh: after filing papers or attaching PDFs through zotero-mcp. Returns status. A PDF zotero-mcp just attached may take a minute to reach the WebDAV server; a missing file is tried again at the next refresh.",
+      inputSchema: {},
+      annotations: { title: "Refresh papers", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, () => run(async () => {
+      await refreshNow();
+      return papersStatus(s);
+    }));
+  }
 
   server.registerTool("status", {
     title: "Papers status",

@@ -7,8 +7,8 @@ import Database from "better-sqlite3";
  * - the index (PAPERS_DB): Zotero's paper items and their PDF attachments, as synced (src/zotero.ts); each
  *   file's state (src/indexer.ts); and its pages, outline, and search passages. Deleting it loses nothing:
  *   the next refresh rebuilds it from Zotero and the WebDAV files.
- * - data.db (PAPERS_DATA_DB): pinned page labels, which a person or agent checked against the printed page.
- *   It can't be rebuilt, so it is what the backup keeps.
+ * - data.db (PAPERS_DATA_DB): pinned page labels, which a person or agent checked against the printed page, and
+ *   the intake queue's decisions. It can't be rebuilt, so it is what the backup keeps.
  */
 
 export type DB = Database.Database;
@@ -16,8 +16,8 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 1;
-export const DATA_SCHEMA = 1;
+export const INDEX_SCHEMA = 2;
+export const DATA_SCHEMA = 2;
 
 const INDEX = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS outline (
 CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
   text, attachment_key UNINDEXED, page_index UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2'
 );
+
+-- Whether a DOI has a free copy, as last checked (src/lookup.ts). available: 1, 0, or NULL when no service knew the DOI.
+CREATE TABLE IF NOT EXISTS open_access (
+  doi TEXT PRIMARY KEY COLLATE NOCASE, available INTEGER, pdf_url TEXT, landing_url TEXT, status TEXT, license TEXT, version TEXT,
+  source TEXT, checked_at TEXT NOT NULL
+);
 `;
 
 const DATA = `
@@ -64,6 +70,13 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- A printed numbering someone checked: ranges of { file_page, page_label }, for the file with this md5.
 CREATE TABLE IF NOT EXISTS label_pins (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL
+);
+-- The intake queue's decisions (src/intake.ts), one row per paper: ident is doi:<doi>, arxiv:<id>, pmid:<id>,
+-- zotero:<item key>, or ref:<pasted reference>. status: prepared (filing calls handed to an agent), confirm (a
+-- reference with candidates for a person to choose from), not_found, skipped, or filed (in Zotero with a PDF).
+CREATE TABLE IF NOT EXISTS intake (
+  ident TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, title TEXT, doi TEXT, item_key TEXT, detail TEXT,
+  updated_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 `;
 

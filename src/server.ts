@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
+import { intakePage } from "./intake.js";
 import { type Stores, papersFeed, papersStatus } from "./papers.js";
 
 /**
@@ -14,6 +15,7 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /health                 version, counts, errors, and what the last deploy installed
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
+ *   GET /intake                 the intake worklist as a page (read only)
  */
 
 export interface ServeOptions {
@@ -60,6 +62,10 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         }
         return void res.writeHead(404, json).end(JSON.stringify({ error: "Not found." }));
       }
+      if (url.pathname === "/intake" && (req.method === "GET" || req.method === "HEAD")) {
+        const html = await intakePage(s);
+        return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(req.method === "HEAD" ? undefined : html);
+      }
       if (url.pathname !== "/mcp") return void res.writeHead(404).end();
       if (req.method === "OPTIONS") return void res.writeHead(204).end();
       if (req.method !== "POST") {
@@ -69,7 +75,7 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         }));
       }
       const email = "email" in who ? who.email : who.via === "lan" ? "lan" : undefined;
-      const mcp = createServer(s, () => email);
+      const mcp = createServer(s, () => email, options.refreshNow);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
         void transport.close();

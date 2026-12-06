@@ -13,7 +13,7 @@ export class ToolError extends Error {}
 
 export interface Stores { db: DB; data: DB; config: Config }
 
-interface ItemRow { key: string; item_type: string; title: string; creators: string; year: number | null; venue: string | null; doi: string | null; citekey: string | null; pages: string | null; trashed: number }
+export interface ItemRow { key: string; item_type: string; title: string; creators: string; year: number | null; venue: string | null; doi: string | null; citekey: string | null; pages: string | null; trashed: number }
 interface FileRow {
   attachment_key: string; filename: string | null; status: string | null; error: string | null; page_count: number | null;
   label_source: string | null; numbering: string | null; quality: string | null; md5: string | null; date_added: string | null;
@@ -26,7 +26,7 @@ function authors(creators: string): string[] {
   return (named.length ? named : all).map((c) => c.name);
 }
 
-function describe(item: ItemRow, library: string) {
+export function describe(item: ItemRow, library: string) {
   return {
     paper: item.key, key: `zotero:${library}/${item.key}`, citekey: item.citekey, item_type: item.item_type, title: item.title,
     authors: authors(item.creators), year: item.year, venue: item.venue, doi: item.doi, pages: item.pages,
@@ -52,7 +52,7 @@ export function resolvePaper(s: Stores, id: string): ItemRow {
   return item;
 }
 
-function files(s: Stores, item: string): FileRow[] {
+export function files(s: Stores, item: string): FileRow[] {
   return s.db.prepare(`SELECT a.key AS attachment_key, a.filename, a.md5, a.date_added, f.status, f.error, f.page_count, f.label_source, f.numbering, f.quality
     FROM attachments a LEFT JOIN files f ON f.attachment_key = a.key
     WHERE a.parent_key = ? AND a.content_type = 'application/pdf' AND a.link_mode IN ('imported_file', 'imported_url') AND a.trashed = 0
@@ -314,6 +314,7 @@ export function papersStatus(s: Stores) {
     zotero: { source: s.config.zotero.apiBase, version: Number(getMeta(s.db, "zotero_version") ?? 0), synced_at: getMeta(s.db, "zotero_synced_at") ?? null, error: getMeta(s.db, "zotero_error") ?? null },
     webdav: s.config.webdav ? s.config.webdav.url : "not configured",
     last_index: { at: getMeta(s.db, "index_at") ?? null, error: getMeta(s.db, "index_error") ?? null },
+    intake: Object.fromEntries((s.data.prepare("SELECT status, COUNT(*) AS n FROM intake GROUP BY status").all() as { status: string; n: number }[]).map((r) => [r.status, r.n])),
   };
 }
 
