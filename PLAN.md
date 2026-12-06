@@ -1,0 +1,178 @@
+# papers-mcp plan
+
+papers-mcp lets an agent search, read, and cite scholarly papers: journal
+articles, conference papers, reports, preprints, and theses. It also brings
+papers into the library: from an identifier (DOI, arXiv id, PubMed id, or a
+pasted reference), from scans in Paperless-ngx, and from papers that are now
+in Calibre.
+
+It is to Zotero what corpus-mcp is to Calibre. Zotero stays the catalogue,
+keeps the citation record, and stores the files. papers-mcp keeps an index
+it can always rebuild from those files.
+
+## Why
+
+Papers have been a chicken-and-egg problem. A paper is not worth adding until
+it can be searched and cited, and a search is not worth building until there
+are papers to search. On 2026-12-06 the Zotero library held 182 journal
+articles, 18 reports, and 3 conference papers, and 368 attachments of all
+kinds (holdings-mcp's `/api/zotero/stats`). zotero-mcp reads one attachment
+at a time (`get_item_fulltext`, `read_pdf_pages`), and nothing searches the
+text of every paper the way corpus-mcp's `search_corpus` searches every book.
+corpus-mcp cites everything as a book, so the papers that are in Calibre are
+cited without their journal, volume, or DOI (corpus-mcp PLAN.md, *Scholarly
+papers*).
+
+## Who owns what
+
+This adds a row to holdings-mcp's ownership table:
+
+| Service | Owns | Does not own |
+|---|---|---|
+| **papers-mcp** | The text index of papers' files; reading, rendering, and verifying passages in papers; finding a paper's metadata and open-access PDF from an identifier; the intake queue (identifiers, Paperless, Calibre) | Bibliographic records and files (Zotero); writes to Zotero, which go through zotero-mcp; quotes (quote-mcp) |
+
+## Decisions
+
+| | |
+|---|---|
+| Name | `papers-mcp`. Suite servers are named for what they hold. "research-mcp" would overlap holdings-mcp, the front door for finding any work; "scholar-mcp" reads as a Google Scholar client. |
+| Scope | Zotero items of the paper types (`journalArticle`, `conferencePaper`, `report`, `preprint`, `thesis`, `bookSection`, `manuscript`) with a PDF attachment. Books stay with corpus-mcp. |
+| Identity | The Zotero item is the paper. A PDF is a copy of it, wherever it lives, as for books (Zotero item = edition, Calibre UUID = copy). No new ids. |
+| Text sources | 1. Zotero attachments (stored files, not linked files). 2. Paperless-ngx documents tagged as papers, which become Zotero attachments on intake. Papers now in Calibre stay with corpus-mcp until someone moves them (see *Intake*). |
+| Writes | None directly. zotero-mcp stays the one path that writes to Zotero: papers-mcp prepares a filing (item metadata, the PDF, the staging collection) and sends it through zotero-mcp's LAN endpoint once a person approves it, or returns the ready calls to an agent. It never writes to Paperless or Calibre. |
+| Index | SQLite with FTS5, derived from the files and rebuildable. A small `data.db` for what can't be rebuilt: pinned page labels and the intake queue's decisions. |
+| Shared code | PDF text extraction (MuPDF WASM), printed page labels, chunking, and the web Reader move out of corpus-mcp into a shared package in corpus-mcp's `packages/`, as `@jmajerus/citekey` did. Both servers use it; neither copies it. |
+| Runtime | A systemd service on its own LXC (`papers-mcp.localdomain`, port 8000), with its own Cloudflare Access application, added to the Authoring MCP portal. Same `authoring` login as the other LXCs. |
+| Language | TypeScript on Node 22, `better-sqlite3`, as the rest of the suite. |
+
+## Zotero file storage
+
+Zotero file sync can be set up however suits papers-mcp. papers-mcp needs
+read access to every stored attachment. People need Zotero's reader on every
+device.
+
+| Option | papers-mcp reads files | Reading on devices | Cost and limits |
+|---|---|---|---|
+| **WebDAV on a LAN LXC** (recommended) | Directly from the WebDAV folder (one `<key>.zip` per attachment), no network round trip. zotero-mcp already downloads from WebDAV. | Desktop and the iOS/Android apps, through a tunnel hostname with WebDAV basic auth (Cloudflare Access can't sit in front of the Zotero apps). Not the zotero.org web library's reader. | Free, no quota; files stay on the LAN and in Proxmox backups. |
+| zotero.org storage | Through the Web API's file download, with the API key. | Everywhere, including the web library's reader. | Paid by quota; files held by Zotero. |
+
+The recommendation is WebDAV: papers are the growth area, and a quota would
+put a price on adding them, which is the problem this server is meant to
+solve. If the web library's reader turns out to matter, zotero.org storage
+can be switched on later; papers-mcp reads either.
+
+## Tools (first draft)
+
+Names follow corpus-mcp's so an agent that knows one knows the other. The
+portal prefixes them `papers_`.
+
+- **Find and read.** `search_papers` (full text, with author, year, venue,
+  and collection filters), `read_paper` (around a hit, by page range or
+  section), `get_paper_outline` (sections and page labels), `render_page`
+  (a page as an image, for figures, tables, and equations).
+- **Cite.** `cite_passage`: CSL JSON from Zotero's record (its real type,
+  container title, volume, issue, page range, DOI) and a locator with the
+  printed page. A journal paper's first page is often page 347 of the issue,
+  so printed page labels matter more here than for books.
+- **Bring in.** `identify_paper` (an identifier or reference in, metadata
+  and open-access PDF candidates out; nothing filed), `file_paper` (files
+  it into the Zotero staging collection through zotero-mcp, with its PDF),
+  `intake_worklist` (what's waiting: Paperless documents, Calibre papers,
+  failed lookups).
+- `status`, as every suite server has.
+
+Quotes stay in quote-mcp. Its `add_quote` checks a quote's words against
+papers-mcp's text for a work that is a paper, as it does against corpus-mcp
+for a book.
+
+## Intake
+
+Every route ends the same way: a Zotero item in the staging collection, its
+PDF attached, the paper indexed.
+
+1. **By identifier.** A DOI goes to Crossref, with OpenAlex as a fallback and
+   for abstracts; an arXiv id to arXiv; a PubMed id to PubMed. A pasted
+   reference goes to Crossref's bibliographic search, and a person confirms
+   the match. The PDF comes from Unpaywall (open-access copies) or arXiv. When
+   no free copy exists, the item is filed without a PDF and listed for a
+   person to supply one.
+2. **From Paperless-ngx** (`paperless-ngx.localdomain`). Only documents with
+   the papers tag or document type are read, through the REST API with a
+   read-only token. Everything else in Paperless stays invisible. papers-mcp
+   finds the DOI in Paperless's OCR text, looks it up as in route 1, and
+   attaches Paperless's archived PDF (PDF/A with its text layer) to the Zotero
+   item. It copies the file rather than linking to Paperless, because Zotero's
+   reader and annotations need a stored file. A scan with no DOI, often an
+   older paper, goes to a person to confirm a title-and-author match.
+3. **From Calibre, when someone chooses.** corpus-mcp marks the Calibre
+   records that look like papers (corpus-mcp PLAN.md, *Scholarly papers*,
+   stage 1). The intake page lists them with a lookup ready. Filing one
+   copies the file to Zotero. Removing the Calibre copy is a separate step in
+   corpus-mcp, done by a person. Until a paper moves, corpus-mcp keeps
+   searching it and cites it with the matched Zotero record, so nothing waits
+   on this route.
+
+An admin intake page shows the queue from all three routes, each with its
+match, its PDF source, and Approve / Skip.
+
+## Reading
+
+Zotero's own reader is the place to read and annotate a paper. papers-mcp
+adds the web Reader from the shared package: a paper's text a few pages at a
+time, with jump-to-page, sections, saved quotes highlighted, and
+select-to-save-quote. That is what makes saving quotes from papers as easy
+as from books. A papers list (search, filter by collection, tag, year, and
+venue) links to both readers.
+
+## Suite integration
+
+- **holdings-mcp.** `find_work` lists papers-mcp as a text holding for a
+  Zotero item it has indexed, as it lists corpus-mcp for a Calibre book. It
+  learns this from papers-mcp's feed of indexed items, with an ETag, like
+  corpus-mcp's books feed.
+- **quote-mcp.** `add_quote` verifies quotes against papers-mcp. OCR text
+  from scans needs the tolerant matching corpus-mcp added for damaged
+  spellings.
+- **authoring-suite and portal.** A status row, findings, the portal entry,
+  and updates to the source-survey and article skills so a survey searches
+  papers as well as books.
+- **corpus-mcp.** Its *Scholarly papers* section, item 3, points here.
+
+## Stages
+
+0. **Shared package.** Move the PDF extraction, page labels, chunking, and
+   Reader out of corpus-mcp into `packages/`, with corpus-mcp's tests passing
+   against it.
+1. **Search and cite what's already in Zotero.** File storage set up, the
+   index of current attachments, find/read/cite, `status`, the holdings
+   feed. This makes the 368 existing attachments useful at once.
+2. **Bring in by identifier.** `identify_paper`, `file_paper`, the intake
+   page. With stage 1 this ends the chicken-and-egg: a paper added is a
+   paper searchable.
+3. **Paperless.** The tagged-document pull, the OCR path, the confirm step
+   for scans with no DOI.
+4. **Quotes and the Reader.** quote-mcp verification against papers, and
+   select-to-save in the Reader.
+5. **Calibre moves.** The Calibre route on the intake page, once corpus-mcp
+   marks papers.
+
+## Open questions
+
+- **File storage.** WebDAV as recommended, or zotero.org storage? Decide
+  before stage 1.
+- **Paperless.** The tag or document type that marks a paper, and a
+  read-only API token for papers-mcp.
+- **Writing through zotero-mcp.** Does zotero-mcp's LAN endpoint take a
+  service token for server-to-server calls, or does a person's agent session
+  file every paper? The second keeps the rule simple, but makes Paperless
+  intake a two-step chore.
+- **Semantic search.** The zotero-mcp fork has `zotero_semantic_search`
+  (ChromaDB), which isn't enabled on the LAN server. It finds papers, not
+  cited passages. Turn it on alongside stage 1, or add embeddings here later
+  if keyword search falls short?
+- **Zotero's own full-text cache.** Can `.zotero-ft-cache` (or the Web API's
+  fulltext) seed the index for a quick stage 1? Its text has no page
+  breaks or printed page labels, so papers-mcp still extracts the PDFs for
+  citing.
+- **Attachment types.** Index only PDFs first; EPUB and HTML snapshots
+  (the 40 web pages) later, if they are cited.
