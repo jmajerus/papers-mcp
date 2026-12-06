@@ -6,10 +6,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { openData, openIndex } from "../src/db.js";
+import { openData, openIndex, setMeta } from "../src/db.js";
 import type { Stores } from "../src/papers.js";
 import { renderPublic } from "../src/public/site.js";
-import { buildSnapshot, fetchSites } from "../src/public/snapshot.js";
+import { buildSnapshot, fetchSites, sitePath } from "../src/public/snapshot.js";
 import { serveHttp, servePublic } from "../src/server.js";
 import { adminDashboard, adminPapers } from "../src/web/admin.js";
 
@@ -118,7 +118,7 @@ describe("linked sites", () => {
       if (url.host === "evil.example") return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/site.json" } });
       if (url.host === "quotes.example") return new Response("down", { status: 503 });
       if (url.pathname === "/site.json") return Response.json({ version: 1, name: "Corpus", kind: "library", citekeys: "/api/public/citekeys" });
-      return Response.json({ citekeys: { a: "/books/1", b: "//elsewhere/x" }, zotero_keys: {} });
+      return Response.json({ citekeys: { a: "/books/1", b: "//elsewhere/x", c: "/\\evil.example/x", d: "/\tx" }, zotero_keys: {} });
     });
     try {
       const r = await fetchSites(["https://evil.example", "https://quotes.example", "https://corpus.example/"], s.config.public.file);
@@ -128,6 +128,21 @@ describe("linked sites", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("site paths", () => {
+  it("are paths on the site itself", () => {
+    expect(sitePath("/works/3")).toBe(true);
+    for (const p of ["//evil.example/x", "/\\evil.example/x", "\\\\evil.example", "https://evil.example/", "/\t/evil.example", "works/3", 7]) expect(sitePath(p)).toBe(false);
+  });
+
+  it("are checked again when a page links them", () => {
+    const db = new Database(s.config.public.file);
+    db.prepare("UPDATE links SET path = '/\\evil.example/x' WHERE paper_key = 'AAAA1111'").run();
+    db.close();
+    const body = get("/papers/AAAA1111")!.body;
+    expect(body).not.toContain("evil.example");
   });
 });
 
@@ -141,6 +156,9 @@ describe("the admin pages", () => {
     expect(list).toContain("doe2021overqualification");
     expect(list).toContain("me2020private");
     expect(adminPapers(s, c, new URLSearchParams("show=no_pdf"))).not.toContain("doe2021overqualification");
+    setMeta(s.db, "public_error", "2026-12-06 disk full");
+    expect(await adminDashboard(s, c)).toContain("disk full");
+    setMeta(s.db, "public_error", null);
   });
 });
 

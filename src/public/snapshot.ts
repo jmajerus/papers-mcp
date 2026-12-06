@@ -117,9 +117,22 @@ function previousSites(file: string): Map<string, LinkedSite> {
   return out;
 }
 
+/**
+ * A path on the linked site itself: it starts with one slash, has no backslash (which URL parsing reads as a
+ * slash, so /\\host/x would leave the site), and resolves to the same origin.
+ */
+export function sitePath(p: unknown): p is string {
+  if (typeof p !== "string" || !p.startsWith("/") || p.startsWith("//") || p.includes("\\") || /[\u0000-\u001f]/.test(p)) return false;
+  try {
+    return new URL(p, "https://site.invalid/").origin === "https://site.invalid";
+  } catch {
+    return false;
+  }
+}
+
 const keyMap = (v: unknown): Record<string, string> => {
   const out: Record<string, string> = {};
-  if (v && typeof v === "object") for (const [k, p] of Object.entries(v)) if (typeof p === "string" && p.startsWith("/") && !p.startsWith("//")) out[k] = p;
+  if (v && typeof v === "object") for (const [k, p] of Object.entries(v)) if (sitePath(p)) out[k] = p;
   return out;
 };
 
@@ -156,7 +169,7 @@ export async function fetchSites(urls: string[], file: string): Promise<{ sites:
       };
       const site = await get("site.json");
       const keysPath = site.citekeys;
-      if (site.version !== 1 || typeof site.name !== "string" || typeof keysPath !== "string" || !keysPath.startsWith("/") || keysPath.startsWith("//")) {
+      if (site.version !== 1 || typeof site.name !== "string" || !sitePath(keysPath)) {
         throw new Error("site.json isn't version 1");
       }
       const keys = await get(keysPath.slice(1));

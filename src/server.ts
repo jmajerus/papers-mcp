@@ -38,7 +38,7 @@ export function health(s: Stores) {
   const status = papersStatus(s);
   return {
     ok: true, version: VERSION, papers: status.papers, files: status.files,
-    errors: [status.zotero.error, status.last_index.error].filter(Boolean), deployed,
+    errors: [status.zotero.error, status.last_index.error, status.public_catalogue.error].filter(Boolean), deployed,
   };
 }
 

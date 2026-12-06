@@ -32,7 +32,7 @@ const rows = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `<
 export async function adminDashboard(s: Stores, c: AdminContext): Promise<string> {
   const st = papersStatus(s);
   const w = await intakeWorklist(s, { limit: 1 }, false);
-  const errors = [st.zotero.error, st.last_index.error].filter(Boolean) as string[];
+  const errors = [st.zotero.error, st.last_index.error, st.public_catalogue.error].filter(Boolean) as string[];
   const body = `<h1>Papers</h1><p class="sub">Zotero library ${esc(st.library)}, synced ${esc(ago(st.zotero.synced_at))} (version ${num(st.zotero.version)}); indexed ${esc(ago(st.last_index.at))}.</p>
 ${errors.length ? `<div class="card" style="border-color:var(--danger)"><h3>Errors</h3>${errors.map((e) => `<pre style="white-space:pre-wrap;margin:0">${esc(e)}</pre>`).join("")}</div><br>` : ""}
 <div class="grid">

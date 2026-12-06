@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { FAVICON, esc, frame, num } from "../web/layout.js";
+import { sitePath } from "./snapshot.js";
 
 /**
  * The public catalogue of papers, read from the snapshot (src/public/snapshot.ts) and nothing else, so it can
@@ -121,7 +122,8 @@ function entry(db: Database.Database, key: string, preview: boolean): string | n
   ];
   const elsewhere = [
     ...(holdings && library ? [`<li><a href="${esc(`${holdings.replace(/\/$/, "")}/?key=${encodeURIComponent(`zotero:${library}/${p.key}`).replace(/%3A/g, ":").replace(/%2F/g, "/")}`)}">Holdings</a>: every copy of this work</li>`] : []),
-    ...links.map((l) => `<li><a href="${esc(new URL(l.path, `${l.url}/`).toString())}">${esc(l.name)}</a></li>`),
+    // Checked again here, so even a snapshot written before the check can't link off a site's origin.
+    ...links.filter((l) => sitePath(l.path)).map((l) => `<li><a href="${esc(new URL(l.path, `${l.url}/`).toString())}">${esc(l.name)}</a></li>`),
   ];
   const body = `<p class="note"><a href="/papers">Papers</a></p><h1>${esc(p.title)}</h1>
 <dl class="entry">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
