@@ -1,0 +1,20 @@
+[Unit]
+Description=papers-mcp MCP server (Streamable HTTP), syncing paper items from Zotero and indexing their PDFs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=papers
+Group=papers
+EnvironmentFile=/etc/papers-mcp/env
+WorkingDirectory=/opt/papers-mcp/current
+ExecStart=/usr/bin/node /opt/papers-mcp/current/dist/cli.js serve
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/var/lib/papers-mcp
+
+[Install]
+WantedBy=multi-user.target
