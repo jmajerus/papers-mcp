@@ -40,7 +40,7 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined):
       paper: z.string().optional().describe("Search within one paper"),
       author: z.string().optional().describe("Only papers with a creator whose name contains this"),
       venue: z.string().optional().describe("Only papers whose journal, proceedings, book, or institution contains this"),
-      item_type: z.string().optional().describe("A Zotero item type: journalArticle, conferencePaper, report, preprint, thesis, bookSection, manuscript"),
+      item_type: z.string().optional().describe("A Zotero item type: journalArticle, conferencePaper, report, preprint, thesis, bookSection"),
       year_from: z.number().int().optional(),
       year_to: z.number().int().optional(),
       limit: z.number().int().min(1).max(50).optional().describe("Default 10"),

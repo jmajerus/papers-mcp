@@ -10,7 +10,11 @@ It is part of an authoring suite with
 [holdings-mcp](https://github.com/jmajerus/holdings-mcp) (what is held, in
 what form), and [quote-mcp](https://github.com/jmajerus/quote-mcp) (quotes).
 Zotero stays the catalogue and stores the files; papers-mcp keeps a full-text
-index it can rebuild from them. See [PLAN.md](PLAN.md) for the plan and its stages.
+index it can rebuild from them.
+
+The papers are other people's, mostly freely available copies that are still under copyright.
+papers-mcp never publishes a paper's text or files: it answers on the LAN and through Cloudflare Access only,
+and its tests use made-up PDFs. See [PLAN.md](PLAN.md) for the plan and its stages.
 
 ## Tools
 

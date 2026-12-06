@@ -76,6 +76,8 @@ beforeAll(async () => {
   put("PAPER003", { itemType: "journalArticle", title: "Not Yet Uploaded", date: "2020" });
   put("ATTACH03", { itemType: "attachment", parentItem: "PAPER003", linkMode: "imported_file", contentType: "application/pdf", filename: "later.pdf", md5: "0".repeat(32) });
   put("BOOK0001", { itemType: "book", title: "A Book, Corpus-mcp's" });
+  put("MANUSC01", { itemType: "manuscript", title: "The Owner's Own Draft" });
+  put("ATTACH05", { itemType: "attachment", parentItem: "MANUSC01", linkMode: "imported_file", contentType: "application/pdf", filename: "draft.pdf", md5: "2".repeat(32) });
   put("ATTACH04", { itemType: "attachment", parentItem: "BOOK0001", linkMode: "imported_file", contentType: "application/pdf", filename: "book.pdf", md5: "1".repeat(32) });
   webdav.set("ATTACH01.zip", zoteroZip("Vaisey 2006.pdf", article));
   webdav.set("ATTACH02.zip", zoteroZip("scan.pdf", scan));
@@ -119,6 +121,7 @@ describe("tools", () => {
   it("resolves a paper by item key, attachment key, citekey, and zotero key", () => {
     for (const id of ["PAPER001", "ATTACH01", "@vaisey2006education", "zotero:users/1/PAPER001"]) expect(resolvePaper(s, id).key).toBe("PAPER001");
     expect(() => resolvePaper(s, "BOOK0001")).toThrow(ToolError);
+    expect(() => resolvePaper(s, "MANUSC01")).toThrow(ToolError);
   });
 
   it("searches with the printed page and a snippet", () => {

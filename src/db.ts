@@ -13,8 +13,8 @@ import Database from "better-sqlite3";
 
 export type DB = Database.Database;
 
-/** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp. */
-export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection", "manuscript"] as const;
+/** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
+export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
 export const INDEX_SCHEMA = 1;
 export const DATA_SCHEMA = 1;
