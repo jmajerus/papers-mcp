@@ -4,8 +4,9 @@ import { loadConfig } from "./config.js";
 import { openData, openIndex } from "./db.js";
 import { type Stores, papersStatus } from "./papers.js";
 import { stopPdfWorkers } from "./pdf.js";
+import { publishSnapshot } from "./public/snapshot.js";
 import { refresh, startRefresh } from "./refresh.js";
-import { serveHttp, serveStdio } from "./server.js";
+import { serveHttp, servePublic, serveStdio } from "./server.js";
 
 /**
  *   papers-mcp index               sync the paper items from Zotero and index the PDFs that changed;
@@ -13,6 +14,7 @@ import { serveHttp, serveStdio } from "./server.js";
  *   papers-mcp reindex             the same, after forgetting every file (to re-extract them all)
  *   papers-mcp serve               MCP over HTTP (PAPERS_HOST, PAPERS_PORT), refreshing every PAPERS_REFRESH_SECONDS
  *   papers-mcp status              what the status tool answers
+ *   papers-mcp publish             rebuild the public catalogue's snapshot now (PAPERS_PUBLIC=catalogue)
  *   papers-mcp backup [--dir data/backups] [--keep 14]
  *                                  copies data.db, the one store that can't be rebuilt
  *   papers-mcp stdio               MCP over stdio, for local clients
@@ -40,6 +42,14 @@ async function serveCommand() {
   const s = stores();
   const refresher = startRefresh(s, s.config.refreshSeconds, say);
   await serveHttp(s, { host: s.config.host, port: s.config.port, refreshNow: refresher.now });
+  if (s.config.public.level === "catalogue" && s.config.public.port) await servePublic(s, s.config.host, s.config.public.port);
+}
+
+async function publishCommand() {
+  const s = stores();
+  if (s.config.public.level !== "catalogue") throw new Error("There's nothing to publish with PAPERS_PUBLIC=none; set it to catalogue.");
+  const r = await publishSnapshot(s, s.config.public, say);
+  console.log(r.changed ? `Wrote ${s.config.public.file}: ${r.papers} papers.` : `Unchanged: ${r.papers} papers.`);
 }
 
 async function backupCommand() {
@@ -58,6 +68,7 @@ const commands: Record<string, () => unknown> = {
   reindex: () => indexCommand(true),
   serve: serveCommand,
   status: () => console.log(JSON.stringify(papersStatus(stores()), null, 2)),
+  publish: publishCommand,
   backup: backupCommand,
   stdio: () => serveStdio(stores()),
 };

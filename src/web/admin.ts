@@ -1,0 +1,94 @@
+import { intakePage, intakeWorklist } from "../intake.js";
+import { type Stores, papersStatus } from "../papers.js";
+import { esc, frame, num } from "./layout.js";
+
+/**
+ * The admin pages, on the main port (the LAN, or Cloudflare Access through the tunnel): everything papers-mcp
+ * knows, for a person. They read the index and data.db and change nothing.
+ *
+ *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue
+ *   /admin/papers    every paper with its PDFs' state, page-label source, and problems
+ *   /admin/intake    the intake worklist (what intake_worklist returns)
+ */
+
+export interface AdminContext { who?: string; publicUrl?: string | null; publicPapers?: number | null; publicBuiltAt?: string | null; publicLevel: string }
+
+const NAV: [string, string][] = [["Dashboard", "/admin"], ["Papers", "/admin/papers"], ["Intake", "/admin/intake"]];
+
+const page = (c: AdminContext, title: string, current: string, body: string) =>
+  frame({ site: "Papers admin", title, nav: NAV, current, who: c.who }, body);
+
+const ago = (iso: string | null) => {
+  if (!iso) return "never";
+  const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+  return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
+};
+
+const STATUS_BADGE: Record<string, string> = { indexed: "good", no_text: "warn", missing: "warn", failed: "bad" };
+const badge = (status: string | null) => `<span class="badge ${STATUS_BADGE[status ?? ""] ?? ""}">${esc(status ?? "not indexed yet")}</span>`;
+
+const rows = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `<div><span>${esc(k)}</span><span>${num(v)}</span></div>`).join("") || '<div><span class="note">none</span></div>';
+
+export async function adminDashboard(s: Stores, c: AdminContext): Promise<string> {
+  const st = papersStatus(s);
+  const w = await intakeWorklist(s, { limit: 1 }, false);
+  const errors = [st.zotero.error, st.last_index.error].filter(Boolean) as string[];
+  const body = `<h1>Papers</h1><p class="sub">Zotero library ${esc(st.library)}, synced ${esc(ago(st.zotero.synced_at))} (version ${num(st.zotero.version)}); indexed ${esc(ago(st.last_index.at))}.</p>
+${errors.length ? `<div class="card" style="border-color:var(--danger)"><h3>Errors</h3>${errors.map((e) => `<pre style="white-space:pre-wrap;margin:0">${esc(e)}</pre>`).join("")}</div><br>` : ""}
+<div class="grid">
+<div class="card"><h3>Papers</h3><div class="big">${num(st.papers.total)}</div><div class="rows">${rows({ "with a PDF": st.papers.with_pdf, "without a PDF": st.papers.without_pdf, searchable: st.papers.searchable })}</div></div>
+<div class="card"><h3>By type</h3><div class="rows">${rows(st.by_type)}</div></div>
+<div class="card"><h3>PDFs</h3><div class="rows">${rows(st.files)}</div></div>
+<div class="card"><h3>Page labels</h3><div class="rows">${rows({ ...st.page_labels, pinned: st.pinned })}</div></div>
+<div class="card"><h3><a href="/admin/intake">Intake</a></h3><div class="rows">${rows({ "free copy found": w.missing_pdf.counts.free_copy, "no free copy known": w.missing_pdf.counts.no_free_copy, "not checked": w.missing_pdf.counts.not_checked, "no DOI": w.missing_pdf.counts.no_doi, ...st.intake })}</div></div>
+<div class="card"><h3>Public catalogue</h3>${c.publicLevel === "none" ? '<p class="note">Off (PAPERS_PUBLIC=none).</p>'
+    : `<div class="rows">${rows({ papers: c.publicPapers ?? 0 })}</div><p class="note">Built ${esc(ago(c.publicBuiltAt ?? null))}.${c.publicUrl ? ` <a href="${esc(c.publicUrl)}">${esc(c.publicUrl)}</a>` : ""}</p>`}</div>
+</div>
+<h2>Problems</h2>${st.problems.length ? `<div class="scroll"><table><thead><tr><th>Paper</th><th>PDF</th><th>State</th><th>Why</th></tr></thead><tbody>${(st.problems as { paper: string; citekey: string | null; attachment: string; status: string; error: string | null }[]).map((p) =>
+    `<tr><td><code>${esc(p.citekey ?? p.paper)}</code></td><td><code>${esc(p.attachment)}</code></td><td>${badge(p.status)}</td><td>${esc(p.error ?? (p.status === "no_text" ? "a scan with no text layer" : p.status === "missing" ? "not on the WebDAV server" : ""))}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">None.</p>'}
+<p class="note">Sources: Zotero through ${esc(st.zotero.source)}; files from ${esc(st.webdav)}.</p>`;
+  return page(c, "Dashboard", "/admin", body);
+}
+
+interface PaperRow {
+  key: string; citekey: string | null; title: string; year: number | null; item_type: string; doi: string | null;
+  attachment: string | null; status: string | null; error: string | null; page_count: number | null; label_source: string | null;
+}
+
+const SHOW: Record<string, [string, string]> = {
+  all: ["All", "1"],
+  pdf: ["With a PDF", "a.key IS NOT NULL"],
+  no_pdf: ["Without a PDF", "a.key IS NULL"],
+  problems: ["Problems", "f.status IN ('failed', 'no_text', 'missing')"],
+  file_labels: ["Labels are file positions", "f.label_source = 'file'"],
+};
+
+export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams): string {
+  const show = SHOW[params.get("show") ?? ""] ? params.get("show")! : "pdf";
+  const q = (params.get("q") ?? "").trim().slice(0, 200);
+  const args: unknown[] = [];
+  let search = "";
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    search = "AND (i.title LIKE ? ESCAPE '\\' OR i.creators LIKE ? ESCAPE '\\' OR i.citekey LIKE ? ESCAPE '\\' OR i.key = ? OR i.doi LIKE ? ESCAPE '\\')";
+    args.push(like, like, like, q, like);
+  }
+  const list = s.db.prepare(`SELECT i.key, i.citekey, i.title, i.year, i.item_type, i.doi, a.key AS attachment, f.status, f.error, f.page_count, f.label_source
+    FROM items i LEFT JOIN attachments a ON a.parent_key = i.key AND a.trashed = 0 AND a.content_type = 'application/pdf' AND a.link_mode IN ('imported_file', 'imported_url')
+    LEFT JOIN files f ON f.attachment_key = a.key
+    WHERE i.trashed = 0 AND ${SHOW[show][1]} ${search} ORDER BY i.citekey IS NULL, i.citekey, i.title LIMIT 1000`).all(...args) as PaperRow[];
+  const tabs = Object.entries(SHOW).map(([k, [label]]) => {
+    const p = new URLSearchParams({ show: k, ...(q ? { q } : {}) });
+    return k === show ? `<strong>${label}</strong>` : `<a href="/admin/papers?${esc(p.toString())}">${label}</a>`;
+  }).join(" · ");
+  const body = `<h1>Papers</h1><p class="sub">${num(list.length)} shown. ${tabs}</p>
+<form class="filters" method="get"><input type="hidden" name="show" value="${esc(show)}"><input type="search" name="q" value="${esc(q)}" placeholder="Title, author, citekey, key, or DOI" aria-label="Search"><button>Search</button></form>
+${list.length ? `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year</th><th>Title</th><th>Type</th><th>PDF</th><th class="num">Pages</th><th>Labels</th></tr></thead><tbody>${list.map((r) =>
+    `<tr><td><code>${esc(r.citekey ?? r.key)}</code></td><td>${esc(r.year)}</td><td>${esc(r.title)}${r.doi ? ` <a class="note" href="https://doi.org/${esc(r.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""))}">DOI</a>` : ""}</td><td>${esc(r.item_type)}</td>
+<td>${r.attachment ? `${badge(r.status)}${r.error ? `<div class="note">${esc(r.error)}</div>` : ""}` : '<span class="note">none</span>'}</td><td class="num">${r.page_count ?? ""}</td><td>${esc(r.label_source ?? "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No papers.</p>'}`;
+  return page(c, "Papers", "/admin/papers", body);
+}
+
+export async function adminIntake(s: Stores, c: AdminContext): Promise<string> {
+  return page(c, "Intake", "/admin/intake", await intakePage(s));
+}

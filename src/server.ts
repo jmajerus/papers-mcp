@@ -6,7 +6,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
-import { intakePage } from "./intake.js";
+import { renderPublic } from "./public/site.js";
+import { publicStore } from "./public/store.js";
+import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
+import { FAVICON } from "./web/layout.js";
 import { type Stores, papersFeed, papersStatus } from "./papers.js";
 
 /**
@@ -15,7 +18,8 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /health                 version, counts, errors, and what the last deploy installed
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
- *   GET /intake                 the intake worklist as a page (read only)
+ *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
+ * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
  */
 
 export interface ServeOptions {
@@ -62,9 +66,15 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         }
         return void res.writeHead(404, json).end(JSON.stringify({ error: "Not found." }));
       }
-      if (url.pathname === "/intake" && (req.method === "GET" || req.method === "HEAD")) {
-        const html = await intakePage(s);
-        return void res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(req.method === "HEAD" ? undefined : html);
+      if (url.pathname === "/favicon.svg") return void res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" }).end(FAVICON);
+      if (url.pathname === "/" || url.pathname === "/intake") {
+        return void res.writeHead(302, { location: url.pathname === "/" ? "/admin" : "/admin/intake" }).end();
+      }
+      if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
+        if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
+        const html = await adminHtml(s, url, { who: "email" in who ? who.email : who.via === "lan" ? "LAN" : undefined });
+        if (html === null) return void res.writeHead(404, { "content-type": "text/plain" }).end("Not found.");
+        return void res.writeHead(200, PAGE_HEADERS).end(req.method === "HEAD" ? undefined : html);
       }
       if (url.pathname !== "/mcp") return void res.writeHead(404).end();
       if (req.method === "OPTIONS") return void res.writeHead(204).end();
@@ -95,6 +105,55 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
   return new Promise((resolve) => server.listen(options.port, options.host, () => {
     const a = server.address();
     console.error(`papers-mcp ${VERSION} listening on ${typeof a === "object" && a ? `${a.address}:${a.port}` : options.port} (/mcp, /health)`);
+    resolve(server);
+  }));
+}
+
+const PAGE_HEADERS = {
+  "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
+};
+
+async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<string | null> {
+  const p = s.config.public;
+  const snap = p.level === "catalogue" ? publicStore(p.file)() : null;
+  const meta = (k: string) => (snap?.prepare("SELECT value FROM meta WHERE key = ?").pluck().get(k) as string | undefined) ?? null;
+  const c: AdminContext = {
+    ...who, publicLevel: p.level, publicUrl: p.url || null, publicBuiltAt: meta("built_at"),
+    publicPapers: snap ? (snap.prepare("SELECT COUNT(*) FROM papers").pluck().get() as number) : null,
+  };
+  snap?.close();
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path === "/admin") return adminDashboard(s, c);
+  if (path === "/admin/papers") return adminPapers(s, c, url.searchParams);
+  if (path === "/admin/intake") return adminIntake(s, c);
+  return null;
+}
+
+/**
+ * The public catalogue's own listener: the pages src/public/site.ts renders from the snapshot, and nothing
+ * else, with no sign-in. Point the public hostname here, never at the main port.
+ */
+export function servePublic(s: Stores, host: string, port: number): Promise<http.Server> {
+  const store = publicStore(s.config.public.file);
+  const server = http.createServer((req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
+      const out = renderPublic(store(), url);
+      if (!out) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found.");
+      const headers: Record<string, string> = {
+        ...PAGE_HEADERS, "content-type": out.type, "cache-control": "public, max-age=300", ...(out.etag ? { etag: out.etag } : {}), ...out.headers,
+      };
+      if (out.etag && req.headers["if-none-match"] === out.etag) return void res.writeHead(304, { etag: out.etag }).end();
+      res.writeHead(out.status, headers).end(req.method === "HEAD" ? undefined : out.body);
+    } catch (error) {
+      console.error(error);
+      if (!res.headersSent) res.writeHead(500).end();
+    }
+  });
+  return new Promise((resolve) => server.listen(port, host, () => {
+    console.error(`papers-mcp public catalogue on ${host}:${port}`);
     resolve(server);
   }));
 }

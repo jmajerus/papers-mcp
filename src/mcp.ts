@@ -4,7 +4,7 @@ import { z } from "zod";
 import { filePaper, identifyPaper, intakeWorklist } from "./intake.js";
 import { ToolError, type Stores, citePassage, paperOutline, papersStatus, pinPageLabels, readPaper, renderPaperPage, searchPapers } from "./papers.js";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 const INSTRUCTIONS = `Search, read, and cite the scholarly papers in the Zotero library (journal articles, conference papers, reports, preprints, theses, book chapters) by the text of their PDFs. Books are corpus-mcp's.
 A paper is its Zotero item: every tool takes its item key, its citekey (with or without @), or zotero:<library>/<key>.
@@ -137,7 +137,7 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined, 
 
   server.registerTool("intake_worklist", {
     title: "Intake worklist",
-    description: "What's waiting to come in: the papers in Zotero with no PDF, grouped by whether a free copy exists (free_copy, no_free_copy, not_checked, no_doi), and the lookups waiting on a person (references to confirm, identifiers with no record, filings prepared but not yet in Zotero with a PDF). check_open_access: true asks OpenAlex about DOIs not checked in 30 days first. The same list is on the /intake page.",
+    description: "What's waiting to come in: the papers in Zotero with no PDF, grouped by whether a free copy exists (free_copy, no_free_copy, not_checked, no_doi), and the lookups waiting on a person (references to confirm, identifiers with no record, filings prepared but not yet in Zotero with a PDF). check_open_access: true asks OpenAlex about DOIs not checked in 30 days first. The same list is on the /admin/intake page.",
     inputSchema: {
       check_open_access: z.boolean().optional().describe("Check the DOIs not checked in 30 days for a free copy first (50 per OpenAlex request)"),
       limit: z.number().int().min(1).max(500).optional().describe("Most papers per group (default 25)"),

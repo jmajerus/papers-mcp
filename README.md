@@ -15,8 +15,8 @@ Zotero stays the catalogue and stores the files; papers-mcp keeps a full-text
 index it can rebuild from them.
 
 The papers are other people's, mostly freely available copies that are still under copyright.
-papers-mcp never publishes a paper's text or files: it answers on the LAN and through Cloudflare Access only,
-and its tests use made-up PDFs. See [PLAN.md](PLAN.md) for the plan and its stages.
+papers-mcp never publishes a paper's text or files: an optional public catalogue lists bibliographic details
+only, everything else answers on the LAN and through Cloudflare Access only, and its tests use made-up PDFs. See [PLAN.md](PLAN.md) for the plan and its stages.
 
 ## Tools
 
@@ -50,12 +50,21 @@ papers-mcp never writes to Zotero. `file_paper` returns `zotero_add_item` calls 
 with `if_exists: "file"` so nothing is duplicated) and `zotero_attach_file` calls with `open_access: true`
 (a [zotero-mcp fork](https://github.com/jmajerus/zotero-mcp/tree/feat/attach-open-access) option that finds an
 existing item's free PDF from its DOI). An agent shows the owner what will be filed and makes the calls.
-A pasted reference is filed only once a person confirms its DOI. The intake page (`/intake`) shows the
+A pasted reference is filed only once a person confirms its DOI. The intake page (`/admin/intake`) shows the
 worklist and changes nothing.
 
 Lookups use Crossref, OpenAlex, arXiv, and PubMed with a generic user agent and no contact details. Setting
 `PAPERS_CONTACT_EMAIL` sends one to Crossref and OpenAlex (their faster pools) and turns on Unpaywall, which
 requires one.
+
+## Pages
+
+| | Where | What |
+|---|---|---|
+| Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Dashboard, every paper with its PDFs' state, the intake worklist |
+| Public | port 8001, when `PAPERS_PUBLIC=catalogue` | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
+
+See [docs/public-site.md](docs/public-site.md) for what's public and how to turn it on.
 
 ## Sources
 
@@ -85,10 +94,10 @@ npm run deploy -- --env         # copy PAPERS_WEBDAV_PASSWORD and the other sett
 npm run deploy                  # build, test, install a release, health-check, roll back on failure
 ```
 
-On the server, log in as `authoring` and run `papers-mcp status`, `papers-mcp index`, or
-`papers-mcp reindex`. A nightly timer backs up `data.db` (the pinned labels and the intake queue; everything else rebuilds).
+On the server, log in as `authoring` and run `papers-mcp status`, `papers-mcp index`,
+`papers-mcp reindex`, or `papers-mcp publish`. A nightly timer backs up `data.db` (the pinned labels and the intake queue; everything else rebuilds).
 On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with text (with an ETag), and
-`POST /api/refresh` syncs and indexes now. `GET /intake` is the intake page (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
+`POST /api/refresh` syncs and indexes now. `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.
 
 ## License
