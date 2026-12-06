@@ -219,16 +219,24 @@ export async function renderPaperPage(s: Stores, args: { paper: string; attachme
   return { image, caption: `${item.citekey ?? item.key}, file_page ${page}${label ? ` (page ${label}, ${file.label_source})` : ""}` };
 }
 
-/** CSL JSON for a citekey from holdings-mcp's bibliography (the Zotero record, as Zotero's fields map to CSL). */
-async function cslFromHoldings(s: Stores, citekey: string): Promise<{ csl: Record<string, unknown> | null; warning?: string }> {
+/**
+ * CSL JSON from holdings-mcp's bibliography (the Zotero record, as Zotero's fields map to CSL): by citekey when the
+ * item has one, so the CSL id is the key a document cites; else by Zotero key (keys=, holdings-mcp PR #10).
+ */
+async function cslFromHoldings(s: Stores, item: ItemRow): Promise<{ csl: Record<string, unknown> | null; warning?: string }> {
   if (!s.config.holdingsUrl) return { csl: null, warning: "PAPERS_HOLDINGS_URL is off, so there is no CSL record." };
+  const name = item.citekey ? `citekey ${item.citekey}` : `zotero:${s.config.zotero.library}/${item.key}`;
+  const query = item.citekey ? `citekeys=${encodeURIComponent(item.citekey)}` : `keys=${encodeURIComponent(`zotero:${s.config.zotero.library}/${item.key}`)}`;
   try {
-    const res = await fetch(`${s.config.holdingsUrl}/api/bibliography?citekeys=${encodeURIComponent(citekey)}`, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return { csl: null, warning: `holdings-mcp answered ${res.status} for the CSL record.` };
+    const res = await fetch(`${s.config.holdingsUrl}/api/bibliography?${query}`, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return { csl: null, warning: `holdings-mcp answered ${res.status} when asked for ${name}'s CSL record${item.citekey ? "" : " (asking by Zotero key needs holdings-mcp PR #10; the item has no citekey)"}.` };
+    }
     const body = await res.json() as { items?: Record<string, unknown>[]; ambiguous?: { candidates: string[] }[] };
     if (body.items?.[0]) return { csl: body.items[0] };
-    if (body.ambiguous?.length) return { csl: null, warning: `holdings-mcp says citekey ${citekey} names several works (${body.ambiguous[0].candidates.join(", ")}).` };
-    return { csl: null, warning: `holdings-mcp has no work with citekey ${citekey} yet (it refreshes every few minutes).` };
+    if (body.ambiguous?.length) return { csl: null, warning: `holdings-mcp says ${name} names several works (${body.ambiguous[0].candidates.join(", ")}).` };
+    return { csl: null, warning: `holdings-mcp has no work for ${name} yet (it refreshes every few minutes).` };
   } catch (error) {
     return { csl: null, warning: `holdings-mcp didn't answer for the CSL record: ${(error as Error).message}.` };
   }
@@ -257,12 +265,9 @@ export async function citePassage(s: Stores, args: CiteArgs) {
     if (file.label_source !== "pinned" && file.numbering) warnings.push(...(JSON.parse(file.numbering) as { notes: string[] }).notes);
     if (file.label_source === "inferred") warnings.push("The printed page was read from the folios; render_page shows the page if the citation needs checking.");
   }
-  let csl: Record<string, unknown> | null = null;
-  if (item.citekey) {
-    const r = await cslFromHoldings(s, item.citekey);
-    csl = r.csl;
-    if (r.warning) warnings.push(r.warning);
-  } else warnings.push("The Zotero item has no citekey (Better BibTeX gives one when it syncs), so there is no CSL record to return.");
+  const { csl, warning } = await cslFromHoldings(s, item);
+  if (warning) warnings.push(warning);
+  if (!item.citekey) warnings.push("The Zotero item has no citekey yet (Better BibTeX gives one when it syncs), so the CSL id is its Zotero key.");
   return { ...describe(item, s.config.zotero.library), csl, locator, position, ...(warnings.length ? { warnings } : {}) };
 }
 

@@ -63,9 +63,12 @@ beforeAll(async () => {
     res.writeHead(200, { "content-type": "application/zip" }).end(Buffer.from(zip));
   });
   const holdingsUrl = await listen((req, res) => {
-    const citekey = new URL(req.url!, "http://x").searchParams.get("citekeys");
-    const items = citekey === "vaisey2006education" ? [{ id: citekey, type: "article-journal", title: "Education and its Discontents", "container-title": "Journal of Work", page: "347-350", DOI: "10.1/x" }] : [];
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ items, unfiled: [], ambiguous: [], missing: items.length ? [] : [citekey] }));
+    const params = new URL(req.url!, "http://x").searchParams;
+    const citekey = params.get("citekeys");
+    const key = params.get("keys");
+    const items = citekey === "vaisey2006education" ? [{ id: citekey, type: "article-journal", title: "Education and its Discontents", "container-title": "Journal of Work", page: "347-350", DOI: "10.1/x" }]
+      : key === "zotero:users/1/PAPER003" ? [{ id: key, type: "article-journal", title: "Not Yet Uploaded" }] : [];
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ items, unfiled: [], ambiguous: [], missing: items.length ? [] : [citekey ?? key] }));
   });
 
   put("PAPER001", { itemType: "journalArticle", title: "Education and its Discontents", date: "2006", pages: "347-350", publicationTitle: "Journal of Work", DOI: "10.1/x",
@@ -152,6 +155,12 @@ describe("tools", () => {
     expect(c.csl).toMatchObject({ id: "vaisey2006education", type: "article-journal", "container-title": "Journal of Work" });
     expect(c.locator).toEqual({ label: "page", locator: "348–349" });
     expect(c.warnings?.[0]).toMatch(/read from the folios/);
+  });
+
+  it("asks holdings for an item without a citekey by its Zotero key", async () => {
+    const c = await citePassage(s, { paper: "PAPER003" });
+    expect(c.csl).toMatchObject({ id: "zotero:users/1/PAPER003", title: "Not Yet Uploaded" });
+    expect(c.warnings).toContain("The Zotero item has no citekey yet (Better BibTeX gives one when it syncs), so the CSL id is its Zotero key.");
   });
 
   it("says a scan has no text layer", () => {
