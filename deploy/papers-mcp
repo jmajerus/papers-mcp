@@ -1,0 +1,9 @@
+#!/bin/bash
+# papers-mcp's CLI on its server, for the authoring login: `papers-mcp status`, `papers-mcp index`,
+# `papers-mcp reindex`, from any folder. It runs as the papers user with the server's settings, as the
+# service does; sudo asks for authoring's password. npm run deploy installs it in /usr/local/bin.
+set -euo pipefail
+if [ "$(id -un)" != papers ]; then exec sudo runuser -u papers -- "$0" "$@"; fi
+set -a; . /etc/papers-mcp/env; set +a
+cd /opt/papers-mcp/current
+exec node dist/cli.js "$@"

@@ -1,0 +1,93 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import Database from "better-sqlite3";
+
+/**
+ * Two stores (PLAN.md, Decisions: Index):
+ * - the index (PAPERS_DB): Zotero's paper items and their PDF attachments, as synced (src/zotero.ts); each
+ *   file's state (src/indexer.ts); and its pages, outline, and search passages. Deleting it loses nothing:
+ *   the next refresh rebuilds it from Zotero and the WebDAV files.
+ * - data.db (PAPERS_DATA_DB): pinned page labels, which a person or agent checked against the printed page.
+ *   It can't be rebuilt, so it is what the backup keeps.
+ */
+
+export type DB = Database.Database;
+
+/** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp. */
+export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection", "manuscript"] as const;
+
+export const INDEX_SCHEMA = 1;
+export const DATA_SCHEMA = 1;
+
+const INDEX = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Paper items, trashed ones included (trashed = 1) so a restore needs no full sync.
+CREATE TABLE IF NOT EXISTS items (
+  key TEXT PRIMARY KEY, version INTEGER NOT NULL, item_type TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+  creators TEXT NOT NULL DEFAULT '[]', year INTEGER, venue TEXT, doi TEXT, citekey TEXT COLLATE NOCASE,
+  pages TEXT, trashed INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS items_citekey ON items (citekey);
+
+-- Every attachment in the library; only stored PDFs under a paper item are indexed.
+CREATE TABLE IF NOT EXISTS attachments (
+  key TEXT PRIMARY KEY, version INTEGER NOT NULL, parent_key TEXT, filename TEXT, content_type TEXT, link_mode TEXT,
+  md5 TEXT, mtime INTEGER, trashed INTEGER NOT NULL DEFAULT 0, date_added TEXT
+);
+CREATE INDEX IF NOT EXISTS attachments_parent ON attachments (parent_key);
+
+-- One row per PDF attachment papers-mcp has tried to index.
+-- status: indexed, no_text (no text layer: a scan), missing (not on the WebDAV server), failed.
+CREATE TABLE IF NOT EXISTS files (
+  attachment_key TEXT PRIMARY KEY, md5 TEXT, status TEXT NOT NULL, error TEXT, bytes INTEGER,
+  extractor_version INTEGER, page_count INTEGER,
+  -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, or file (file positions).
+  label_source TEXT, numbering TEXT, quality TEXT, checked_at TEXT NOT NULL, indexed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pages (
+  attachment_key TEXT NOT NULL, page_index INTEGER NOT NULL, label TEXT, pdf_label TEXT, section TEXT,
+  margins TEXT, text TEXT NOT NULL, PRIMARY KEY (attachment_key, page_index)
+);
+CREATE TABLE IF NOT EXISTS outline (
+  attachment_key TEXT NOT NULL, ord INTEGER NOT NULL, level INTEGER NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL,
+  start_page INTEGER, PRIMARY KEY (attachment_key, ord)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
+  text, attachment_key UNINDEXED, page_index UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2'
+);
+`;
+
+const DATA = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- A printed numbering someone checked: ranges of { file_page, page_label }, for the file with this md5.
+CREATE TABLE IF NOT EXISTS label_pins (
+  attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL
+);
+`;
+
+function open(path: string, schema: string, version: number): DB {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path);
+  db.pragma("journal_mode = WAL");
+  const found = Number(db.pragma("user_version", { simple: true }));
+  if (found > version) throw new Error(`${path} has schema ${found}; this build knows ${version}.`);
+  db.exec(schema);
+  db.pragma(`user_version = ${version}`);
+  return db;
+}
+
+export const openIndex = (path: string): DB => open(path, INDEX, INDEX_SCHEMA);
+export const openData = (path: string): DB => open(path, DATA, DATA_SCHEMA);
+
+export function getMeta(db: DB, key: string): string | undefined {
+  return db.prepare("SELECT value FROM meta WHERE key = ?").pluck().get(key) as string | undefined;
+}
+
+export function setMeta(db: DB, key: string, value: string | null): void {
+  if (value === null) db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+  else db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+}
+
+export const now = () => new Date().toISOString();

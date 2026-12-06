@@ -149,7 +149,10 @@ venue) links to both readers.
    against it.
 1. **Search and cite what's already in Zotero.** File storage set up, the
    index of current attachments, find/read/cite, `status`, the holdings
-   feed. This makes the 368 existing attachments useful at once.
+   feed. As of 2026-12-06 that is 10 PDFs: of the 219 paper items, 10 have
+   a stored PDF and 207 have no attachment at all (129 of those have a
+   DOI); most of the library's 368 attachments are web snapshots and links.
+   So stage 2 is where most papers gain text.
 2. **Bring in by identifier.** `identify_paper`, `file_paper`, the intake
    page. With stage 1 this ends the chicken-and-egg: a paper added is a
    paper searchable.

@@ -1,0 +1,37 @@
+import { now, setMeta } from "./db.js";
+import { type IndexResult, indexPapers } from "./indexer.js";
+import type { Stores } from "./papers.js";
+import { type SyncResult, syncZotero } from "./zotero.js";
+
+/** One refresh: sync from Zotero, then index what changed. Errors are recorded for status, not thrown. */
+export async function refresh(s: Stores, log: (text: string) => void = () => {}): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
+  const out: { sync?: SyncResult; index?: IndexResult; error?: string } = {};
+  try {
+    out.sync = await syncZotero(s.db, s.config.zotero);
+    log(`Zotero: ${out.sync.full ? "full" : "incremental"} sync, ${out.sync.fetched} fetched, ${out.sync.removed} removed, version ${out.sync.version}.\n`);
+  } catch (error) {
+    // Index what the last sync knew: the files may still have changed.
+    out.error = (error as Error).message;
+    log(`Zotero sync failed: ${out.error}\n`);
+  }
+  try {
+    out.index = await indexPapers(s.db, s.data, s.config, log);
+    setMeta(s.db, "index_at", now());
+    setMeta(s.db, "index_error", out.index.errors.length ? out.index.errors.join("\n") : null);
+    log(`Index: ${out.index.indexed} indexed, ${out.index.missing} not on WebDAV, ${out.index.failed} failed, ${out.index.removed} removed.\n`);
+  } catch (error) {
+    setMeta(s.db, "index_error", (error as Error).message);
+    out.error = [out.error, (error as Error).message].filter(Boolean).join("; ");
+  }
+  return out;
+}
+
+/** Refreshes now and every `seconds` (0: only now), never two at once. */
+export function startRefresh(s: Stores, seconds: number, log: (text: string) => void): { now: () => Promise<void>; stop: () => void } {
+  let running: Promise<void> | null = null;
+  const run = () => (running ??= refresh(s, log).then(() => undefined).finally(() => { running = null; }));
+  void run();
+  const timer = seconds > 0 ? setInterval(() => void run(), seconds * 1000) : null;
+  timer?.unref();
+  return { now: run, stop: () => { if (timer) clearInterval(timer); } };
+}

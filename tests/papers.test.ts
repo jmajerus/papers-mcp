@@ -1,0 +1,197 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { openData, openIndex } from "../src/db.js";
+import { md5 } from "../src/webdav.js";
+import { type Stores, ToolError, citePassage, paperOutline, papersFeed, papersStatus, pinPageLabels, readPaper, renderPaperPage, resolvePaper, searchPapers } from "../src/papers.js";
+import { stopPdfWorkers } from "../src/pdf.js";
+import { refresh } from "../src/refresh.js";
+import { serveHttp } from "../src/server.js";
+import { makePdf, prose, zoteroZip } from "./fixtures.js";
+
+/**
+ * The whole path against stand-ins for the three services papers-mcp reads: the Zotero API (as holdings-mcp's
+ * mirror answers it), the WebDAV store, and holdings-mcp's bibliography.
+ */
+
+interface Item { key: string; version: number; data: Record<string, unknown> }
+const zotero = { version: 10, items: [] as Item[], deleted: [] as { key: string; version: number }[] };
+const webdav = new Map<string, Uint8Array>();
+const servers: http.Server[] = [];
+let dir: string;
+let s: Stores;
+
+function listen(handler: http.RequestListener): Promise<string> {
+  const server = http.createServer(handler);
+  servers.push(server);
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
+}
+
+function put(key: string, data: Record<string, unknown>) {
+  zotero.version++;
+  zotero.items = zotero.items.filter((i) => i.key !== key);
+  zotero.items.push({ key, version: zotero.version, data: { key, ...data } });
+}
+
+const article = makePdf(Array.from({ length: 4 }, (_, i) => [
+  i === 1 ? "Overqualification is a mismatch between a worker's education and the job's requirements. " + prose(i) : prose(i),
+  prose(i + 20),
+]), { firstFolio: 347, head: "Journal of Work 12(3)" });
+const scan = makePdf([["x"], ["y"]]);
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "papers-mcp-test-"));
+  const zoteroUrl = await listen((req, res) => {
+    const url = new URL(req.url!, "http://x");
+    const since = Number(url.searchParams.get("since") ?? 0);
+    const headers = { "content-type": "application/json", "last-modified-version": String(zotero.version) };
+    if (url.pathname.endsWith("/deleted")) return void res.writeHead(200, headers).end(JSON.stringify({ items: zotero.deleted.filter((d) => d.version > since).map((d) => d.key) }));
+    const types = (url.searchParams.get("itemType") ?? "").split("||").map((t) => t.trim());
+    const all = zotero.items.filter((i) => i.version > since && types.includes(String(i.data.itemType)));
+    const start = Number(url.searchParams.get("start") ?? 0);
+    const limit = Number(url.searchParams.get("limit") ?? 25);
+    res.writeHead(200, { ...headers, "total-results": String(all.length) }).end(JSON.stringify(all.slice(start, start + limit)));
+  });
+  const webdavUrl = await listen((req, res) => {
+    if (req.headers.authorization !== `Basic ${Buffer.from("papers:secret").toString("base64")}`) return void res.writeHead(401).end();
+    const zip = webdav.get(req.url!.slice(1));
+    if (!zip) return void res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "application/zip" }).end(Buffer.from(zip));
+  });
+  const holdingsUrl = await listen((req, res) => {
+    const citekey = new URL(req.url!, "http://x").searchParams.get("citekeys");
+    const items = citekey === "vaisey2006education" ? [{ id: citekey, type: "article-journal", title: "Education and its Discontents", "container-title": "Journal of Work", page: "347-350", DOI: "10.1/x" }] : [];
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ items, unfiled: [], ambiguous: [], missing: items.length ? [] : [citekey] }));
+  });
+
+  put("PAPER001", { itemType: "journalArticle", title: "Education and its Discontents", date: "2006", pages: "347-350", publicationTitle: "Journal of Work", DOI: "10.1/x",
+    creators: [{ creatorType: "author", lastName: "Vaisey", firstName: "Stephen" }], citationKey: "vaisey2006education" });
+  put("ATTACH01", { itemType: "attachment", parentItem: "PAPER001", linkMode: "imported_url", contentType: "application/pdf", filename: "Vaisey 2006.pdf", md5: md5(article), dateAdded: "2014-04-02T13:06:15Z" });
+  put("PAPER002", { itemType: "report", title: "A Scanned Report", date: "1990", creators: [{ creatorType: "author", name: "Ministry of Labour" }] });
+  put("ATTACH02", { itemType: "attachment", parentItem: "PAPER002", linkMode: "imported_file", contentType: "application/pdf", filename: "scan.pdf", md5: md5(scan) });
+  put("PAPER003", { itemType: "journalArticle", title: "Not Yet Uploaded", date: "2020" });
+  put("ATTACH03", { itemType: "attachment", parentItem: "PAPER003", linkMode: "imported_file", contentType: "application/pdf", filename: "later.pdf", md5: "0".repeat(32) });
+  put("BOOK0001", { itemType: "book", title: "A Book, Corpus-mcp's" });
+  put("ATTACH04", { itemType: "attachment", parentItem: "BOOK0001", linkMode: "imported_file", contentType: "application/pdf", filename: "book.pdf", md5: "1".repeat(32) });
+  webdav.set("ATTACH01.zip", zoteroZip("Vaisey 2006.pdf", article));
+  webdav.set("ATTACH02.zip", zoteroZip("scan.pdf", scan));
+
+  const config = loadConfig({
+    PAPERS_DB: join(dir, "papers.db"), PAPERS_DATA_DB: join(dir, "data.db"), PAPERS_FILES: join(dir, "files"),
+    PAPERS_ZOTERO_API: zoteroUrl, PAPERS_ZOTERO_LIBRARY: "users/1",
+    PAPERS_WEBDAV_URL: webdavUrl, PAPERS_WEBDAV_USERNAME: "papers", PAPERS_WEBDAV_PASSWORD: "secret", PAPERS_HOLDINGS_URL: holdingsUrl,
+  });
+  s = { db: openIndex(config.dbPath), data: openData(config.dataDbPath), config };
+  const r = await refresh(s);
+  expect(r.error).toBeUndefined();
+}, 60_000);
+
+afterAll(() => {
+  stopPdfWorkers();
+  for (const server of servers) server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("indexing", () => {
+  it("indexes the papers' PDFs, leaves books out, and says what it couldn't read", () => {
+    const status = papersStatus(s);
+    expect(status.papers).toEqual({ total: 3, with_pdf: 3, without_pdf: 0, searchable: 1 });
+    expect(status.files).toEqual({ indexed: 1, no_text: 1, missing: 1 });
+    expect(status.page_labels).toMatchObject({ inferred: 1 });
+    expect(status.problems.map((p) => (p as { attachment: string }).attachment).sort()).toEqual(["ATTACH02", "ATTACH03"]);
+  });
+
+  it("picks up a file once it reaches the WebDAV server", async () => {
+    const later = makePdf([[prose(3), prose(4)], [prose(5), prose(6)]]);
+    put("ATTACH03", { itemType: "attachment", parentItem: "PAPER003", linkMode: "imported_file", contentType: "application/pdf", filename: "later.pdf", md5: md5(later) });
+    webdav.set("ATTACH03.zip", zoteroZip("later.pdf", later));
+    const r = await refresh(s);
+    expect(r.index).toMatchObject({ indexed: 1, missing: 0 });
+    expect(papersStatus(s).files).toEqual({ indexed: 2, no_text: 1 });
+  });
+});
+
+describe("tools", () => {
+  it("resolves a paper by item key, attachment key, citekey, and zotero key", () => {
+    for (const id of ["PAPER001", "ATTACH01", "@vaisey2006education", "zotero:users/1/PAPER001"]) expect(resolvePaper(s, id).key).toBe("PAPER001");
+    expect(() => resolvePaper(s, "BOOK0001")).toThrow(ToolError);
+  });
+
+  it("searches with the printed page and a snippet", () => {
+    const { results } = searchPapers(s, { query: "overqualification mismatch" });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ paper: "PAPER001", citekey: "vaisey2006education", file_page: 2, page_label: "348", venue: "Journal of Work" });
+    expect(results[0].snippet).toContain("«Overqualification»");
+    expect(searchPapers(s, { query: "overqualification", author: "Nobody" }).results).toHaveLength(0);
+  });
+
+  it("reads by printed page", () => {
+    const text = readPaper(s, { paper: "vaisey2006education", page_label: "348" });
+    expect(text).toContain("— file_page 2 · page 348 —");
+    expect(text).toContain("Overqualification is a mismatch");
+  });
+
+  it("gives the outline's page labels with their source", () => {
+    const outline = paperOutline(s, "PAPER001") as { page_labels: { source: string; first: string; last: string; inferred: { first_page_printed: string } } };
+    expect(outline.page_labels).toMatchObject({ source: "inferred", first: "347", last: "350", inferred: { first_page_printed: "347" } });
+  });
+
+  it("cites with the CSL record from holdings and a printed-page locator", async () => {
+    const c = await citePassage(s, { paper: "PAPER001", file_page: 2, end_file_page: 3 });
+    expect(c.csl).toMatchObject({ id: "vaisey2006education", type: "article-journal", "container-title": "Journal of Work" });
+    expect(c.locator).toEqual({ label: "page", locator: "348–349" });
+    expect(c.warnings?.[0]).toMatch(/read from the folios/);
+  });
+
+  it("says a scan has no text layer", () => {
+    expect(readPaper(s, { paper: "PAPER002" })).toContain("no text layer");
+    expect((paperOutline(s, "PAPER002") as { pdfs: { status: string }[] }).pdfs[0].status).toBe("no_text");
+  });
+
+  it("pins a numbering and applies it at once", () => {
+    const r = pinPageLabels(s, { paper: "PAPER003", file_page: 1, page_label: "21" }, "test");
+    expect(r).toMatchObject({ label_source: "pinned", first_page_label: "21", last_page_label: "22" });
+    expect(pinPageLabels(s, { paper: "PAPER003", clear: true }).label_source).toBe("file");
+    expect(() => pinPageLabels(s, { paper: "PAPER003", file_page: 1, page_label: "abc" })).toThrow(/arabic nor a roman/);
+  });
+
+  it("renders a page in the worker", async () => {
+    const { image, caption } = await renderPaperPage(s, { paper: "PAPER001", page_label: "349", scale: 0.5 });
+    expect(Buffer.from(image.png, "base64").subarray(1, 4).toString()).toBe("PNG");
+    expect(caption).toContain("file_page 3 (page 349, inferred)");
+  }, 30_000);
+});
+
+describe("the holdings feed and the server", () => {
+  it("lists papers with text, and the ETag follows the content", async () => {
+    const feed = papersFeed(s);
+    const body = JSON.parse(feed.body) as { version: number; papers: { zotero: { key: string }; pdfs: unknown[] }[] };
+    expect(body.version).toBe(1);
+    expect(body.papers.map((p) => p.zotero.key)).toEqual(["PAPER001", "PAPER003"]);
+
+    const base = await new Promise<string>((resolve) => {
+      void serveHttp(s, { host: "127.0.0.1", port: 0, access: { lanHosts: [] } }).then((server) => {
+        servers.push(server);
+        resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      });
+    });
+    const first = await fetch(`${base}/api/holdings/papers`);
+    expect(first.status).toBe(200);
+    expect(await fetch(`${base}/api/holdings/papers`, { headers: { "if-none-match": first.headers.get("etag")! } }).then((r) => r.status)).toBe(304);
+    // Through Cloudflare (its headers present), the feed is not served, and nothing passes without a token.
+    expect(await fetch(`${base}/api/holdings/papers`, { headers: { "cf-ray": "x" } }).then((r) => r.status)).toBe(401);
+    expect(await fetch(`${base}/health`).then((r) => r.json())).toMatchObject({ ok: true, papers: { searchable: 2 } });
+  });
+
+  it("forgets a paper Zotero trashed", async () => {
+    put("PAPER003", { itemType: "journalArticle", title: "Not Yet Uploaded", date: "2020", deleted: 1 });
+    const r = await refresh(s);
+    expect(r.index?.removed).toBe(1);
+    expect(searchPapers(s, { query: "social", paper: "PAPER001" }).results.length).toBeGreaterThan(0);
+    expect(() => resolvePaper(s, "PAPER003")).toThrow(/trash/);
+  });
+});
