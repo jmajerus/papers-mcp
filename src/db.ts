@@ -16,7 +16,7 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 2;
+export const INDEX_SCHEMA = 3;
 export const DATA_SCHEMA = 2;
 
 const INDEX = `
@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS open_access (
   doi TEXT PRIMARY KEY COLLATE NOCASE, available INTEGER, pdf_url TEXT, landing_url TEXT, status TEXT, license TEXT, version TEXT,
   source TEXT, checked_at TEXT NOT NULL
 );
+
+-- The library's collections, for the papers list's filter; empty when the Zotero API in use doesn't serve them.
+CREATE TABLE IF NOT EXISTS collections (key TEXT PRIMARY KEY, name TEXT NOT NULL, parent_key TEXT);
 `;
 
 const DATA = `

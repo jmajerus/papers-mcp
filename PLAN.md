@@ -150,8 +150,8 @@ its sibling servers do.
 - **Admin** (`/admin` on the main port, the LAN or Cloudflare Access): a
   dashboard (counts, the last sync and index, errors, intake, the catalogue),
   every paper with its PDFs' state and page-label source, and the intake
-  worklist. Read only: changes go through the MCP tools. The Reader's read
-  view joins it in stage 3.
+  worklist. Read only: changes go through the MCP tools. Stage 3 added a
+  page per paper and the Reader's read view.
 - **Public** (its own port, 8001, behind a tunnel hostname with no Access
   application): `/`, `/papers`, `/papers/<key>`, `/site.json`, and the key
   list other sites link by, on corpus-mcp's model. A snapshot builder copies
@@ -204,7 +204,11 @@ Paperless.
    Then the pages (see *Pages*): the admin area and the public catalogue.
 3. **Reading.** The papers list (search; filter by collection, year, venue,
    and subject when present) and the read view from the shared Reader,
-   linking to Zotero's reader too.
+   linking to Zotero's reader too. Built 2026-12-06 on `@jmajerus/reader`
+   1.0.0, in the admin area since text is never public, read-only until
+   stage 5. Collections come from the Zotero API's `/collections`, which
+   holdings-mcp's mirror doesn't serve yet; until it does, the filter is
+   hidden. Subjects wait for stage 7.
 4. **Paperless.** The tagged-document pull, the OCR path, the confirm step
    for scans with no DOI.
 5. **Quotes.** quote-mcp verification against papers, and select-to-save in

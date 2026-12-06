@@ -12,6 +12,7 @@ import { renderPublic } from "../src/public/site.js";
 import { buildSnapshot, fetchSites, sitePath } from "../src/public/snapshot.js";
 import { serveHttp, servePublic } from "../src/server.js";
 import { adminDashboard, adminPapers } from "../src/web/admin.js";
+import { READER_CSP, adminPaper, readerPage, readerPages } from "../src/web/reading.js";
 
 /** The public catalogue (only bibliographic details, from its own snapshot) and the admin pages. */
 
@@ -46,6 +47,7 @@ beforeAll(() => {
   putItem("AAAA1111", {
     title: "Overqualification <and> Work", creators: [{ type: "author", name: "Doe, Ann" }, { type: "editor", name: "Ed, Itor" }], year: 2021,
     venue: "Journal of Work", volume: "12", issue: "3", pages: "347-360", DOI: "10.1000/work.1", citekey: "doe2021overqualification", dateAdded: "2026-01-01T00:00:00Z",
+    collections: ["COLL0002"],
   }, true);
   putItem("BBBB2222", { itemType: "report", title: "A Report", creators: [{ type: "author", name: "Roe, Bo" }], year: 2019, citekey: "roe2019report", dateAdded: "2026-02-01T00:00:00Z" });
   putItem("CCCC3333", { title: "My Private Notes Paper", tags: [{ tag: "Private" }], citekey: "me2020private" });
@@ -159,6 +161,79 @@ describe("the admin pages", () => {
     setMeta(s.db, "public_error", "2026-12-06 disk full");
     expect(await adminDashboard(s, c)).toContain("disk full");
     setMeta(s.db, "public_error", null);
+  });
+});
+
+describe("reading", () => {
+  const c = { publicLevel: "catalogue", who: "LAN" };
+  beforeAll(() => {
+    s.db.prepare("INSERT INTO collections (key, name, parent_key) VALUES ('COLL0001', 'Work', NULL), ('COLL0002', 'Skills', 'COLL0001')").run();
+    s.db.prepare("INSERT INTO outline (attachment_key, ord, level, title, path, start_page) VALUES ('PAAAA1111', 0, 0, 'Results', 'Results', 0), ('PAAAA1111', 1, 0, 'Nowhere', 'Nowhere', NULL)").run();
+  });
+
+  it("list papers with collection, year, and venue filters, linking to each paper and the Reader", () => {
+    const all = adminPapers(s, c, new URLSearchParams("show=all"));
+    expect(all).toContain('<option value="COLL0002">Work › Skills (1)</option>');
+    expect(all).toContain('<option value="2019">2019</option>');
+    expect(all).toContain("Journal of Work (1)");
+    expect(all).toContain('href="/admin/papers/AAAA1111"');
+    expect(all).toContain('href="/admin/papers/PAAAA1111/read"');
+    const inCollection = adminPapers(s, c, new URLSearchParams("show=all&collection=COLL0002"));
+    expect(inCollection).toContain("doe2021overqualification");
+    expect(inCollection).not.toContain("roe2019report");
+    expect(inCollection).toContain('<option value="COLL0002" selected>');
+    const byYear = adminPapers(s, c, new URLSearchParams("show=all&year=2019"));
+    expect(byYear).toContain("roe2019report");
+    expect(byYear).not.toContain("doe2021overqualification");
+    const byVenue = adminPapers(s, c, new URLSearchParams("show=all&venue=Journal+of+Work"));
+    expect(byVenue).toContain("doe2021overqualification");
+    expect(byVenue).not.toContain("roe2019report");
+  });
+
+  it("show a paper with its collections and PDFs, and links to both readers", () => {
+    const html = adminPaper(s, c, "doe2021overqualification")!;
+    expect(html).toContain("Overqualification &lt;and&gt; Work");
+    expect(html).toContain("Work › Skills");
+    expect(html).toContain('href="/admin/papers/PAAAA1111/read"');
+    expect(html).toContain('href="zotero://select/library/items/AAAA1111"');
+    expect(html).toContain('href="zotero://open-pdf/library/items/PAAAA1111"');
+    expect(adminPaper(s, c, "BBBB2222")).toContain("No stored PDF");
+    expect(adminPaper(s, c, "NOPE0000")).toBeNull();
+  });
+
+  it("open the Reader on a PDF, from a paper's key too, and serve its pages", () => {
+    const page = readerPage(s, c, "PAAAA1111");
+    expect("html" in page && page.html).toContain('id="rd-pages"');
+    expect("html" in page && page.html).toContain("<script>");
+    expect(readerPage(s, c, "AAAA1111")).toEqual({ redirect: "/admin/papers/PAAAA1111/read" });
+    expect(readerPage(s, c, "BBBB2222")).toHaveProperty("missing");
+    expect(READER_CSP).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'; connect-src 'self'/);
+
+    const pages = readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=4"))!;
+    expect(pages).toMatchObject({ title: "Overqualification <and> Work", authors: ["Doe, Ann"], page_count: 1, page_kind: "page", start: 1, end: 1, quotes: [] });
+    expect(pages.pages).toEqual([{ page: 1, label: "1", section: null, text: SECRET }]);
+    expect(pages.outline).toEqual([{ level: 0, title: "Results", page: 1 }]);
+    expect(readerPages(s, "PAAAA1111", new URLSearchParams("start=99"))!.start).toBe(1);
+    expect(readerPages(s, "AAAA1111", new URLSearchParams())).toBeNull();
+  });
+
+  it("serve them on the main port, with the Reader's script allowed by hash and nothing through the tunnel without sign-in", async () => {
+    const main = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(main);
+    const base = `http://127.0.0.1:${(main.address() as AddressInfo).port}`;
+    const read = await fetch(`${base}/admin/papers/PAAAA1111/read`);
+    expect(read.status).toBe(200);
+    expect(read.headers.get("content-security-policy")).toBe(READER_CSP);
+    expect((await fetch(`${base}/admin/papers/AAAA1111`)).headers.get("content-security-policy")).not.toContain("script-src");
+    const pages = await fetch(`${base}/admin/papers/PAAAA1111/pages?start=1`);
+    expect(pages.headers.get("content-type")).toBe("application/json");
+    expect((await pages.json()).pages[0].text).toBe(SECRET);
+    expect((await fetch(`${base}/admin/papers/AAAA1111/read`, { redirect: "manual" })).headers.get("location")).toBe("/admin/papers/PAAAA1111/read");
+    expect((await fetch(`${base}/admin/papers/NOPE0000`)).status).toBe(404);
+    expect((await fetch(`${base}/admin/papers/BBBB2222/read`)).status).toBe(404);
+    for (const path of ["/admin/papers/AAAA1111", "/admin/papers/PAAAA1111/read", "/admin/papers/PAAAA1111/pages"]) {
+      expect((await fetch(`${base}${path}`, { headers: { "cf-ray": "1" } })).status).toBe(401);
+    }
   });
 });
 

@@ -62,9 +62,17 @@ requires one.
 | | Where | What |
 |---|---|---|
 | Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Dashboard, every paper with its PDFs' state, the intake worklist |
+| Reading | `/admin/papers`, `/admin/papers/<key>`, `/admin/papers/<pdf>/read` (same access) | The papers list (search; filter by collection, year, and venue), a paper's page with links to Zotero's reader, and the shared Reader over a PDF's text |
 | Public | port 8001, when `PAPERS_PUBLIC=catalogue` | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
 
 See [docs/public-site.md](docs/public-site.md) for what's public and how to turn it on.
+
+The Reader is [`@jmajerus/reader`](https://github.com/jmajerus/corpus-mcp/tree/main/packages/reader), shared with
+corpus-mcp: a few pages at a time with their printed numbers and sections, jumps by page and section. It's read-only
+until quotes come to papers (stage 5). Its page is the only one with a script, allowed by its hash in that page's CSP.
+"Show in Zotero" and "Open in Zotero" are `zotero://` links, which Zotero's desktop app opens. The collection filter
+needs the Zotero API in use to serve `/collections`; holdings-mcp's mirror doesn't yet, so with it the filter is
+hidden.
 
 ## Sources
 

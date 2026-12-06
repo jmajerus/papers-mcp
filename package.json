@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@jmajerus/pdf-text": "https://github.com/jmajerus/corpus-mcp/releases/download/pdf-text-v1.0.0/jmajerus-pdf-text-1.0.0.tgz",
+    "@jmajerus/reader": "https://github.com/jmajerus/corpus-mcp/releases/download/reader-v1.0.0/jmajerus-reader-1.0.0.tgz",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.2.0",
     "fflate": "^0.8.3",

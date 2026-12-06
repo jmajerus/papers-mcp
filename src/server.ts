@@ -10,6 +10,7 @@ import { renderPublic } from "./public/site.js";
 import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
 import { FAVICON } from "./web/layout.js";
+import { READER_CSP, adminPaper, readerPage, readerPages } from "./web/reading.js";
 import { type Stores, papersFeed, papersStatus } from "./papers.js";
 
 /**
@@ -19,6 +20,8 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
+ *   GET /admin/papers/<key>[/read|/pages]
+ *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
  * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
  */
 
@@ -72,9 +75,13 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
       }
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
         if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
-        const html = await adminHtml(s, url, { who: "email" in who ? who.email : who.via === "lan" ? "LAN" : undefined });
-        if (html === null) return void res.writeHead(404, { "content-type": "text/plain" }).end("Not found.");
-        return void res.writeHead(200, PAGE_HEADERS).end(req.method === "HEAD" ? undefined : html);
+        const answer = await adminHtml(s, url, { who: "email" in who ? who.email : who.via === "lan" ? "LAN" : undefined });
+        const body = (text: string) => (req.method === "HEAD" ? undefined : text);
+        if (answer === null) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(body("Not found."));
+        if ("redirect" in answer) return void res.writeHead(302, { location: answer.redirect }).end();
+        if ("missing" in answer) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end(body(answer.missing));
+        if ("json" in answer) return void res.writeHead(200, json).end(body(JSON.stringify(answer.json)));
+        return void res.writeHead(200, { ...PAGE_HEADERS, ...(answer.csp ? { "content-security-policy": answer.csp } : {}) }).end(body(answer.html));
       }
       if (url.pathname !== "/mcp") return void res.writeHead(404).end();
       if (req.method === "OPTIONS") return void res.writeHead(204).end();
@@ -114,7 +121,9 @@ const PAGE_HEADERS = {
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
 };
 
-async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<string | null> {
+type AdminAnswer = { html: string; csp?: string } | { json: unknown } | { redirect: string } | { missing: string };
+
+async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<AdminAnswer | null> {
   const p = s.config.public;
   const snap = p.level === "catalogue" ? publicStore(p.file)() : null;
   const meta = (k: string) => (snap?.prepare("SELECT value FROM meta WHERE key = ?").pluck().get(k) as string | undefined) ?? null;
@@ -124,10 +133,22 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<st
   };
   snap?.close();
   const path = url.pathname.replace(/\/+$/, "");
-  if (path === "/admin") return adminDashboard(s, c);
-  if (path === "/admin/papers") return adminPapers(s, c, url.searchParams);
-  if (path === "/admin/intake") return adminIntake(s, c);
-  return null;
+  if (path === "/admin") return { html: await adminDashboard(s, c) };
+  if (path === "/admin/papers") return { html: adminPapers(s, c, url.searchParams) };
+  if (path === "/admin/intake") return { html: await adminIntake(s, c) };
+  const paper = path.match(/^\/admin\/papers\/([^/]+)(?:\/(read|pages))?$/);
+  if (!paper) return null;
+  const [, id, view] = paper;
+  if (view === "pages") {
+    const pages = readerPages(s, id, url.searchParams);
+    return pages ? { json: pages } : { missing: "No indexed PDF here." };
+  }
+  if (view === "read") {
+    const reader = readerPage(s, c, id);
+    return "html" in reader ? { html: reader.html, csp: READER_CSP } : reader;
+  }
+  const html = adminPaper(s, c, id);
+  return html === null ? null : { html };
 }
 
 /**
