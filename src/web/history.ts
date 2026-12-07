@@ -85,14 +85,16 @@ const TRIGGERS: Record<string, string> = { timer: "Every few minutes", button: "
 
 export function adminSyncLog(s: Stores, c: AdminContext, params: URLSearchParams): string {
   const errors = params.get("errors") === "1";
-  const runs = s.db.prepare(`SELECT * FROM refresh_runs ${errors ? "WHERE error IS NOT NULL OR failed > 0" : ""} ORDER BY id DESC LIMIT 200`).all() as Run[];
+  // A run with errors: a stage's error, or PDFs that failed to index. The filter and the 24-hour count agree.
+  const FAILED = "(error IS NOT NULL OR failed > 0)";
+  const runs = s.db.prepare(`SELECT * FROM refresh_runs ${errors ? `WHERE ${FAILED}` : ""} ORDER BY id DESC LIMIT 200`).all() as Run[];
   const last = s.db.prepare("SELECT * FROM refresh_runs ORDER BY id DESC LIMIT 1").get() as Run | undefined;
-  const day = s.db.prepare("SELECT COUNT(*) AS n, AVG(ms) AS ms, SUM(error IS NOT NULL) AS errors FROM refresh_runs WHERE started_at >= ?").get(new Date(Date.now() - 86_400_000).toISOString()) as { n: number; ms: number | null; errors: number };
+  const day = s.db.prepare(`SELECT COUNT(*) AS n, AVG(ms) AS ms, SUM(${FAILED}) AS errors FROM refresh_runs WHERE started_at >= ?`).get(new Date(Date.now() - 86_400_000).toISOString()) as { n: number; ms: number | null; errors: number };
   const secs = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`);
   const did = (r: Run) => [r.fetched !== null ? `${num(r.fetched)} fetched` : null, r.removed ? `${num(r.removed)} removed` : null,
     r.indexed !== null ? `${num(r.indexed)} indexed` : null, r.failed ? `${num(r.failed)} failed` : null].filter(Boolean).join(" · ");
   const body = `<h1>Sync log</h1><p class="sub">Each refresh syncs Zotero, indexes new or changed PDFs, scans upload-paper, and copies the Calibre candidates; it runs every ${num(s.config.refreshSeconds / 60)} min and on demand.
-${last ? ` Last: ${esc(last.finished_at.slice(0, 16).replace("T", " "))}, ${secs(last.ms)}${last.error ? ", with errors" : ""}.` : " None yet since this log began."} Last 24 h: ${num(day.n)} runs${day.ms ? `, ${secs(day.ms)} on average` : ""}, ${num(day.errors ?? 0)} with errors.</p>
+${last ? ` Last: ${esc(last.finished_at.slice(0, 16).replace("T", " "))}, ${secs(last.ms)}${last.error || (last.failed ?? 0) > 0 ? ", with errors" : ""}.` : " None yet since this log began."} Last 24 h: ${num(day.n)} runs${day.ms ? `, ${secs(day.ms)} on average` : ""}, ${num(day.errors ?? 0)} with errors (a stage's error, or PDFs that failed to index).</p>
 <form class="filters" method="post" action="/admin/refresh"><button>Sync with Zotero now</button>
 ${errors ? '<a href="/admin/sync">Every run</a>' : '<a href="/admin/sync?errors=1">Only runs with errors</a>'}</form>
 ${runs.length ? `<div class="scroll"><table><thead><tr><th>Started</th><th>Why</th><th class="num">Took</th><th>Did</th><th>Log</th></tr></thead><tbody>${runs.map((r) =>

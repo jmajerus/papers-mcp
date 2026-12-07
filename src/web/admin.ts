@@ -137,6 +137,8 @@ export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams)
   // One entry per journal, under its most used spelling.
   const venues = s.db.prepare(`SELECT (SELECT v.venue FROM items v WHERE v.trashed = 0 AND lower(trim(v.venue)) = lower(trim(i.venue)) GROUP BY v.venue ORDER BY COUNT(*) DESC, v.venue = trim(v.venue) DESC, v.venue LIMIT 1) AS venue,
     COUNT(*) AS n FROM items i WHERE i.trashed = 0 AND i.venue IS NOT NULL AND trim(i.venue) != '' GROUP BY ${JOURNAL} ORDER BY ${JOURNAL}`).all() as { venue: string; n: number }[];
+  // A group's heading is its journal's name as the filter and the Journals tab give it, whatever the rows' order.
+  const names = new Map(venues.map((v) => [v.venue.trim().toLowerCase(), v.venue.trim()]));
   const filters = `<form class="filters" method="get"><input type="hidden" name="show" value="${esc(show)}">
 <input type="search" name="q" value="${esc(q)}" placeholder="Title, author, citekey, key, or DOI" aria-label="Search">
 ${collections.length ? `<select name="collection" aria-label="Collection">${option("", "Any collection", !collection)}${collections.map((k) => option(k.key, `${k.path} (${num(k.papers)})`, k.key === collection)).join("")}</select>` : ""}
@@ -147,16 +149,16 @@ ${collections.length ? `<select name="collection" aria-label="Collection">${opti
 <button>Show</button>${Object.keys(keep).length ? ` <a href="/admin/papers?show=${esc(show)}">Clear</a>` : ""}</form>`;
   const body = `<h1>Papers</h1><p class="sub">${num(list.length)} shown. ${tabs}</p>
 ${filters}
-${!list.length ? '<p class="empty">No papers.</p>' : group ? byJournal(list).map(([name, rows]) => `<h2>${name ? `<a href="/admin/papers?${esc(new URLSearchParams({ show, venue: name }).toString())}">${esc(name)}</a>` : "No journal"} <span class="count">${num(rows.length)}</span></h2>${paperTable(rows)}`).join("") : paperTable(list)}`;
+${!list.length ? '<p class="empty">No papers.</p>' : group ? byJournal(list, names).map(([name, rows]) => `<h2>${name ? `<a href="/admin/papers?${esc(new URLSearchParams({ show, venue: name }).toString())}">${esc(name)}</a>` : "No journal"} <span class="count">${num(rows.length)}</span></h2>${paperTable(rows)}`).join("") : paperTable(list)}`;
   return page(c, "Papers", "/admin/papers", body);
 }
 
-/** Rows grouped by journal, in the order given, under each journal's first spelling. */
-function byJournal<T extends { venue: string | null }>(rows: T[]): [string, T[]][] {
+/** Rows grouped by journal, in the order given, each under its journal's name (names: by lowercased, trimmed name). */
+function byJournal<T extends { venue: string | null }>(rows: T[], names: Map<string, string>): [string, T[]][] {
   const groups = new Map<string, [string, T[]]>();
   for (const r of rows) {
     const k = (r.venue ?? "").trim().toLowerCase();
-    const g = groups.get(k) ?? groups.set(k, [(r.venue ?? "").trim(), []]).get(k)!;
+    const g = groups.get(k) ?? groups.set(k, [names.get(k) ?? (r.venue ?? "").trim(), []]).get(k)!;
     g[1].push(r);
   }
   return [...groups.values()];

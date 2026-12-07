@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Stores } from "../src/papers.js";
-import { refresh } from "../src/refresh.js";
+import { refresh, startRefresh } from "../src/refresh.js";
 import { serveHttp } from "../src/server.js";
 import { adminPapers } from "../src/web/admin.js";
 import { adminChanges, adminSyncLog } from "../src/web/history.js";
@@ -63,6 +63,10 @@ describe("journals", () => {
     expect(grouped.indexOf("Journal of Work</a> <span class=\"count\">2")).toBeGreaterThan(-1);
     expect(grouped.indexOf("doe2021work")).toBeLessThan(grouped.indexOf("doe2019meaning"));
     expect(grouped).toContain("No journal");
+    // The heading is the journal's name, not the spelling of whichever row sorts first.
+    const byTitle = adminPapers(s, c, new URLSearchParams({ show: "all", group: "journal", sort: "title" }));
+    expect(byTitle).toContain("Journal of Work</a> <span class=\"count\">2");
+    expect(byTitle).not.toContain("journal of work </a>");
   });
 });
 
@@ -101,6 +105,18 @@ describe("quotes and history", () => {
     expect(adminChanges(s, c, new URLSearchParams({ kind: "quote" }))).not.toContain("<td>PDF indexed</td>");
   });
 
+  it("pages through quotes instead of dropping any", () => {
+    const add = s.data.prepare(`INSERT INTO anchors (quote_id, library, item_key, attachment_key, start_page, start_offset, end_page, end_offset, prefix, suffix, text, status, created_at, updated_at)
+      VALUES (?, 'users/1', 'A1', 'PA1', 0, 0, 0, 5, '', '', 'more words', 'verified', '2026-01-01', '2026-01-01')`);
+    for (let id = 100; id < 300; id++) add.run(id);
+    const first = adminQuotes(s, c, new URLSearchParams());
+    expect(first).toContain("1–200 of 202 shown");
+    expect(first).toContain("page=2");
+    const second = adminQuotes(s, c, new URLSearchParams({ page: "2" }));
+    expect(second).toContain("201–202 of 202 shown");
+    s.data.prepare("DELETE FROM anchors WHERE quote_id >= 100").run();
+  });
+
   it("logs each refresh with what started it", async () => {
     vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
     await refresh({ ...s, config: { ...s.config, zotero: { ...s.config.zotero, apiBase: "http://127.0.0.1:9/zotero" }, webdav: null } }, () => {}, "button");
@@ -109,6 +125,29 @@ describe("quotes and history", () => {
     expect(html).toContain("bad-text");
     expect(adminSyncLog(s, c, new URLSearchParams({ errors: "1" }))).toContain("Sync button");
     vi.unstubAllGlobals();
+  });
+
+  it("counts a later stage's failure as an error, as the filter and the summary both do", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 200, headers: { "last-modified-version": "1" } }));
+    const before = s.db.prepare("SELECT MAX(id) FROM refresh_runs").pluck().get() as number;
+    await refresh({ ...s, config: { ...s.config, webdav: null, uploadDir: "/nonexistent/upload-paper" } }, () => {}, "api");
+    vi.unstubAllGlobals();
+    const run = s.db.prepare("SELECT trigger, error FROM refresh_runs WHERE id > ?").get(before) as { trigger: string; error: string };
+    expect(run.trigger).toBe("api");
+    expect(run.error).toContain("upload-paper: /nonexistent/upload-paper isn't mounted");
+    const html = adminSyncLog(s, c, new URLSearchParams());
+    const runs = s.db.prepare("SELECT COUNT(*) FROM refresh_runs WHERE error IS NOT NULL OR failed > 0").pluck().get() as number;
+    expect(html).toContain(`${runs} with errors`);
+  });
+
+  it("runs once more for a request made during a run, under its own trigger", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
+    const before = s.db.prepare("SELECT MAX(id) FROM refresh_runs").pluck().get() as number;
+    const r = startRefresh(s, 0, () => {});
+    await Promise.all([r.now("button"), r.now("filing"), r.now("timer")]);
+    r.stop();
+    vi.unstubAllGlobals();
+    expect(s.db.prepare("SELECT trigger FROM refresh_runs WHERE id > ? ORDER BY id").pluck().all(before)).toEqual(["timer", "button"]);
   });
 });
 

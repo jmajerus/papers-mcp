@@ -14,17 +14,21 @@ import { type SyncResult, syncCollections, syncZotero } from "./zotero.js";
 export async function refresh(s: Stores, log: (text: string) => void = () => {}, trigger = "timer"): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
   const started = Date.now();
   const lines: string[] = [];
-  const out = await refreshSteps(s, (text) => { lines.push(text.trimEnd()); log(text); });
+  const stages: string[] = [];
+  const out = await refreshSteps(s, (text) => { lines.push(text.trimEnd()); log(text); }, stages);
+  // The run's errors, every stage's: the sync and index (out.error), and upload-paper, Calibre, and the catalogue.
+  const errors = [out.error, ...stages].filter(Boolean).join("; ") || null;
   try {
     s.db.prepare(`INSERT INTO refresh_runs (trigger, started_at, finished_at, ms, fetched, removed, indexed, failed, error, log)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(trigger, new Date(started).toISOString(), now(), Date.now() - started, out.sync?.fetched ?? null,
-      out.sync?.removed ?? null, out.index?.indexed ?? null, out.index?.failed ?? null, out.error ?? null, lines.join("\n").slice(0, 20_000));
+      out.sync?.removed ?? null, out.index?.indexed ?? null, out.index?.failed ?? null, errors, lines.join("\n").slice(0, 20_000));
     s.db.prepare("DELETE FROM refresh_runs WHERE id <= (SELECT MAX(id) - 500 FROM refresh_runs)").run();
   } catch { /* The log is a convenience: a refresh never fails for it. */ }
   return out;
 }
 
-async function refreshSteps(s: Stores, log: (text: string) => void): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
+/** The steps of a refresh. out.error is the sync's and the index's; the later stages' problems go in stages. */
+async function refreshSteps(s: Stores, log: (text: string) => void, stages: string[]): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
   const out: { sync?: SyncResult; index?: IndexResult; error?: string } = {};
   try {
     out.sync = await syncZotero(s.db, s.config.zotero);
@@ -52,20 +56,23 @@ async function refreshSteps(s: Stores, log: (text: string) => void): Promise<{ s
   try {
     const up = await scanUploads(s, log);
     setMeta(s.db, "uploads_error", up.error ?? null);
-    if (up.error) log(`upload-paper not scanned: ${up.error}\n`);
+    if (up.error) { log(`upload-paper not scanned: ${up.error}\n`); stages.push(`upload-paper: ${up.error}`); }
   } catch (error) {
     setMeta(s.db, "uploads_error", (error as Error).message);
+    log(`upload-paper failed: ${(error as Error).message}\n`);
+    stages.push(`upload-paper: ${(error as Error).message}`);
   }
   // The Calibre migration: corpus-mcp's candidates, then which of them are now filed and indexed here.
   try {
     const problem = await syncCandidates(s);
     setMeta(s.db, "calibre_error", problem);
-    if (problem) log(`Calibre candidates not copied: ${problem}\n`);
+    if (problem) { log(`Calibre candidates not copied: ${problem}\n`); stages.push(`Calibre: ${problem}`); }
     const marked = reconcileCalibre(s);
     if (marked) log(`Calibre: ${marked} filed.\n`);
   } catch (error) {
     setMeta(s.db, "calibre_error", (error as Error).message);
     log(`Calibre candidates failed: ${(error as Error).message}\n`);
+    stages.push(`Calibre: ${(error as Error).message}`);
   }
   if (s.config.public.level === "catalogue") {
     try {
@@ -75,6 +82,7 @@ async function refreshSteps(s: Stores, log: (text: string) => void): Promise<{ s
     } catch (error) {
       setMeta(s.db, "public_error", `${now()} ${(error as Error).message}`);
       log(`Public catalogue not rebuilt: ${(error as Error).message}\n`);
+      stages.push(`public catalogue: ${(error as Error).message}`);
     }
   }
   return out;
@@ -97,10 +105,23 @@ export async function refreshMirror(apiBase: string): Promise<string | null> {
   }
 }
 
-/** Refreshes now and every `seconds` (0: only now), never two at once. */
+/**
+ * Refreshes now and every `seconds` (0: only now), never two at once. A request while a run is under way (the sync
+ * button, a filing) gets one more run after it, under its own trigger, so what it asked to see is synced; requests
+ * meanwhile share that run. A timer tick during a run is dropped: the run under way serves it.
+ */
 export function startRefresh(s: Stores, seconds: number, log: (text: string) => void): { now: (trigger?: string) => Promise<void>; stop: () => void } {
   let running: Promise<void> | null = null;
-  const run = (trigger = "timer") => (running ??= refresh(s, log, trigger).then(() => undefined).finally(() => { running = null; }));
+  let next: { trigger: string; done: Promise<void> } | null = null;
+  const start = (trigger: string): Promise<void> => (running = refresh(s, log, trigger).then(() => undefined).finally(() => { running = null; }));
+  const run = (trigger = "timer"): Promise<void> => {
+    if (!running) return start(trigger);
+    if (trigger === "timer") return running;
+    if (next) return next.done;
+    const queued: { trigger: string; done: Promise<void> } = { trigger, done: running.catch(() => undefined).then(() => { next = null; return running ?? start(queued.trigger); }) };
+    next = queued;
+    return queued.done;
+  };
   void run();
   const timer = seconds > 0 ? setInterval(() => void run(), seconds * 1000) : null;
   timer?.unref();
