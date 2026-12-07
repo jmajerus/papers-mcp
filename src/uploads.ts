@@ -228,6 +228,21 @@ export function uploadWorklist(s: Stores, args: { state?: UploadState; limit?: n
   };
 }
 
+/**
+ * What to search Crossref by for a file with no usable identifier: its name, when the owner named it like a
+ * citation ("Charles Taylor — What's Wrong with Negative Liberty.pdf"), then the first page's opening lines.
+ * A scanned chapter's first page is often the book's title page, so the name usually says more.
+ */
+export function searchQueries(u: Pick<UploadRow, "path" | "first_page">): string[] {
+  const name = basename(u.path).replace(/\.pdf$/i, "").replace(/[_]+/g, " ").replace(/\s+[—–-]\s+/g, " ").replace(/\s+/g, " ").trim();
+  const words = name.match(/\p{L}{3,}/gu) ?? [];
+  const named = words.length >= 3 && !/^(scan|img|document|download|file|untitled)\b/i.test(name) ? [name] : [];
+  const lines = (u.first_page ?? "").split("\n").map((l) => l.trim())
+    .filter((l) => l.length > 3 && !/^(doi|https?:|©|copyright)/i.test(l) && (l.match(/\p{L}/gu) ?? []).length / l.length > 0.7)
+    .slice(0, 6).join(" ").slice(0, 300);
+  return [...named, ...(lines ? [lines] : [])];
+}
+
 export interface UploadFileArgs { files: string[]; doi?: string; skip?: boolean; reason?: string; collection?: string }
 
 /**
@@ -280,11 +295,12 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
       continue;
     }
     if (!metadata || (!args.doi && !titleOnPage(metadata.title, u.first_page ?? ""))) {
-      let found: Metadata[] = [];
-      // The first line long enough to be a title, else the file's name.
-      const query = ((u.first_page ?? "").split("\n").find((l) => l.trim().length > 15 && !/^(doi|https?:|©|copyright)/i.test(l.trim())) ?? basename(u.path, ".pdf")).slice(0, 300);
-      try { found = await searchReference(query, config); } catch (error) { if (!(error instanceof LookupError)) throw error; }
-      const options = [...(metadata ? [metadata] : []), ...found.filter((f) => f.doi !== metadata?.doi)].slice(0, 5);
+      const found: Metadata[] = [];
+      for (const query of searchQueries(u)) {
+        // The top three of each search, so one query's misses don't crowd out the other's hit.
+        try { found.push(...(await searchReference(query, config)).slice(0, 3)); } catch (error) { if (!(error instanceof LookupError)) throw error; }
+      }
+      const options = [...new Map([...(metadata ? [metadata] : []), ...found].map((m) => [m.doi, m])).values()].slice(0, 6);
       record(s, u, { status: options.length ? "confirm" : "not_found", detail: options }, by);
       results.push({
         ...base, action: "confirm",

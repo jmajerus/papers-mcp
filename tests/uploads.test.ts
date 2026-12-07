@@ -11,7 +11,7 @@ import { intakePage, intakeWorklist } from "../src/intake.js";
 import type { Stores } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { serveHttp } from "../src/server.js";
-import { fileUploads, identifiersIn, scanUploads, titleOnPage, uploadWorklist } from "../src/uploads.js";
+import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadWorklist } from "../src/uploads.js";
 import { makePdf, prose } from "./fixtures.js";
 
 /** The upload-paper folder (src/uploads.ts): real PDFs in a temporary folder, Crossref stubbed. */
@@ -79,6 +79,14 @@ describe("reading identifiers", () => {
       .toEqual([{ id: "hep-th/9901001", page: 1 }, { id: "math.AG/0101001", page: 1 }]);
     // A DOI that ends a line isn't run into the next line's first word.
     expect(identifiersIn([{ page: 1, text: "https://doi.org/10.1000/have.1\nThe social meaning" }]).dois).toEqual([{ doi: "10.1000/have.1", page: 1 }]);
+  });
+
+  it("searches by a file name that reads like a citation, then by the first page's opening lines", () => {
+    const first_page = "PHILOSOPHY AND THE\nHUMAN SCIENCES\n2\nCHARLES TAYLOR\n}Jro/cssor o/ Philosophy ,md Pohtic,d Scil.'nce";
+    const [named, opening] = searchQueries({ path: "sub/Charles Taylor — What's Wrong with Negative Liberty.pdf", first_page });
+    expect(named).toBe("Charles Taylor What's Wrong with Negative Liberty");
+    expect(opening).toMatch(/^PHILOSOPHY AND THE HUMAN SCIENCES CHARLES TAYLOR/);
+    expect(searchQueries({ path: "scan_0042.PDF", first_page: "A Title\nhttps://example.org" })).toEqual(["A Title"]);
   });
 
   it("checks a title against the first page", () => {
