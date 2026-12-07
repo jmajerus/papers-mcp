@@ -101,10 +101,12 @@ ${shared.length ? `<table><thead><tr><th>Citekey</th><th>Paper</th><th>Year</th>
 <h2>Without a citekey <span class="count">${num(missing.length)}</span></h2>
 ${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" : '<p class="note">Writing from this page is off (PAPERS_ZOTERO_MCP_URL).</p>'}
 <table><thead><tr><th>Write</th><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
-    `<tr><td>${r.proposed ? `<input type="checkbox" name="item" value="${esc(r.key)}" checked aria-label="Write this key">` : ""}</td>
-<td>${r.proposed ? `<input type="text" name="key:${esc(r.key)}" value="${esc(r.proposed)}" size="24" aria-label="Citekey" spellcheck="false">` : '<span class="note">nothing to build one from</span>'}</td>
+    `<tr><td><input type="checkbox" name="item" value="${esc(r.key)}"${r.proposed && !r.blockers.length ? " checked" : ""} aria-label="Write this key"></td>
+<td><input type="text" name="key:${esc(r.key)}" value="${esc(r.proposed ?? "")}" size="24" aria-label="Citekey" spellcheck="false"${r.options.length > 1 ? ` list="ck-${esc(r.key)}"` : ""}>${r.options.length > 1
+      ? `<datalist id="ck-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}${r.blockers.length
+      ? `<div class="bad-text">${esc(r.blockers.join(", "))}: fix the record in Zotero, or tick it to write this key anyway.</div>` : ""}</td>
 <td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
-${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first if you like. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}`;
+${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first, or pick another author&rsquo;s from its list. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}`;
   return page(c, "Citekeys", "/admin/citekeys", body);
 }
 

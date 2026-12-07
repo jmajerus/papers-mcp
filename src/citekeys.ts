@@ -89,10 +89,37 @@ export function citekeyCall(key: string, itemKey: string = ADDED_KEY): Call {
 
 /** A filing's key from its lookup, reserved, as a call: null when no key can be made. */
 export function citekeyFor(s: Stores, m: Metadata, itemKey?: string): { key: string; call: Call } | null {
-  const key = mintCitekey(s, cslOf(m, m.source));
+  const csl = cslOf(m, m.source);
+  if (blockersOf(csl).length) return null;
+  const key = mintCitekey(s, csl);
   if (!key) return null;
   reserveCitekey(s, key, itemKey ?? null);
   return { key, call: citekeyCall(key, itemKey) };
+}
+
+/**
+ * What keeps the rule from a key worth writing unasked (corpus-mcp's blockers): no author, editor, or organization,
+ * or no year. Filing mints none then; the Citekeys tab lists the paper with the reason, unticked.
+ */
+export function blockersOf(csl: CslItem): string[] {
+  const blockers: string[] = [];
+  if (!csl.author?.length) blockers.push("no author");
+  if (!csl.issued) blockers.push("no year");
+  return blockers;
+}
+
+/**
+ * A key for each of the first ten authors in turn, first author first: the first author isn't always the one a
+ * paper is known by. Each is unique against taken; only the first is the proposal.
+ */
+export function keyOptions(s: Stores, csl: CslItem, taken: Set<string>): string[] {
+  const authors = (csl.author ?? []).slice(0, 10);
+  const out: string[] = [];
+  for (let i = 0; i < Math.max(1, authors.length); i++) {
+    const key = mintCitekey(s, i ? { ...csl, author: [authors[i], ...authors.filter((_, j) => j !== i)] } : csl, taken);
+    if (key && !out.includes(key)) out.push(key);
+  }
+  return out;
 }
 
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */
@@ -127,7 +154,9 @@ export function cslOfItem(s: Stores, item: { key: string; title: string; creator
 /** The call that gives an item here a key, reserved, when it has none: null when it has one, or none can be made. */
 export function citekeyForItem(s: Stores, item: { key: string; title: string; creators: string; year: number | null; citekey: string | null }): { key: string; call: Call } | null {
   if (item.citekey) return null;
-  const key = mintCitekey(s, cslOfItem(s, item));
+  const csl = cslOfItem(s, item);
+  if (blockersOf(csl).length) return null;
+  const key = mintCitekey(s, csl);
   if (!key) return null;
   reserveCitekey(s, key, item.key);
   return { key, call: citekeyCall(key, item.key) };
@@ -139,16 +168,21 @@ const reservedFor = (s: Stores, key: string, itemKey: string) =>
 
 interface Keyless { key: string; title: string; year: number | null; venue: string | null; creators: string }
 
-/** The papers here without a citekey, each with a key proposed for it (unique among the list as well). */
-export function keylessPapers(s: Stores): (Keyless & { proposed: string | null })[] {
+/**
+ * The papers here without a citekey, each with a key proposed for it (unique among the list as well), the keys its
+ * other authors would give, and what stands in the way of a key (no author, no year).
+ */
+export function keylessPapers(s: Stores): (Keyless & { proposed: string | null; options: string[]; blockers: string[] })[] {
   const rows = s.db.prepare(`SELECT key, title, year, venue, creators FROM items WHERE trashed = 0 AND (citekey IS NULL OR trim(citekey) = '')
     ORDER BY title COLLATE NOCASE`).all() as Keyless[];
   // One set for the whole list, each proposal added as it is made: proposals are unique within the list too.
   const taken = keysTaken(s);
   return rows.map((r) => {
-    const proposed = mintCitekey(s, cslOfItem(s, r), taken);
+    const csl = cslOfItem(s, r);
+    const options = keyOptions(s, csl, taken);
+    const proposed = options[0] ?? null;
     if (proposed) taken.add(proposed.toLowerCase());
-    return { ...r, proposed };
+    return { ...r, proposed, options, blockers: blockersOf(csl) };
   });
 }
 

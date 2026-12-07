@@ -86,6 +86,20 @@ describe("the Citekeys tab", () => {
     expect(html).toContain("Write the ticked citekeys to Zotero");
   });
 
+  it("offers each author's key, and leaves a paper with no year unticked and unminted at filing", () => {
+    putItem("TWO00001", "Joint Work on Mobility", [{ type: "author", name: "Jones, Ann" }, { type: "author", name: "Smith, Bo" }], 2019);
+    putItem("NOYEAR01", "Undated Notes", [{ type: "author", name: "Roe, Ray" }], null);
+    const papers = Object.fromEntries(keylessPapers(s).map((p) => [p.key, p]));
+    expect(papers.TWO00001).toMatchObject({ proposed: "jones2019joint", options: ["jones2019joint", "smith2019joint"], blockers: [] });
+    expect(papers.NOYEAR01.blockers).toEqual(["no year"]);
+    const html = adminCitekeys(s, { publicLevel: "none" });
+    expect(html).toContain('<datalist id="ck-TWO00001"><option value="jones2019joint"><option value="smith2019joint"></datalist>');
+    expect(html).toContain('name="item" value="NOYEAR01" aria-label');
+    expect(html).toContain("no year: fix the record in Zotero");
+    expect(citekeyFor(s, meta("Undated Notes", ["Roe, Ray"], null))).toBeNull();
+    expect(citekeyFor(s, meta("Anonymous Notes", [], 2001))).toBeNull();
+  });
+
   it("writes the ticked keys as edited, and leaves out a taken, malformed, or already-keyed one", async () => {
     const calls: { tool: string; args: Record<string, unknown> }[] = [];
     setZoteroConnector(async () => ({
