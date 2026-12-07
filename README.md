@@ -46,12 +46,16 @@ preprint, an author manuscript, a translation), and `cite_passage` says so.
 
 ## Intake
 
-papers-mcp never writes to Zotero. `file_paper` returns `zotero_add_item` calls (into `Papers MCP/Staging`,
+papers-mcp never writes to Zotero itself: zotero-mcp does. `file_paper` returns `zotero_add_item` calls (into `Papers MCP/Staging`,
 with `if_exists: "file"` so nothing is duplicated) and `zotero_attach_file` calls with `open_access: true`
 (a [zotero-mcp fork](https://github.com/jmajerus/zotero-mcp/tree/feat/attach-open-access) option that finds an
 existing item's free PDF from its DOI). An agent shows the owner what will be filed and makes the calls.
 A pasted reference is filed only once a person confirms its DOI. The intake page (`/admin/intake`) shows the
-worklist and changes nothing.
+worklist. Its upload-paper and Calibre sections are forms: tick files, **Look up** shows what filing each would do,
+and **File selected in Zotero** makes the prepared calls through zotero-mcp's MCP endpoint on the LAN
+(`PAPERS_ZOTERO_MCP_URL`, default `http://zotero-mcp.localdomain:8000/mcp`; `off` leaves the calls to an agent).
+Pressing it is the owner's approval. A filing that stops part way keeps the calls not yet made, with the new item's
+key filled in, so a retry never adds the paper twice (src/zoteroMcp.ts).
 
 Lookups use Crossref, OpenAlex, arXiv, and PubMed with a generic user agent and no contact details. Setting
 `PAPERS_CONTACT_EMAIL` sends one to Crossref and OpenAlex (their faster pools) and turns on Unpaywall, which

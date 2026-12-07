@@ -6,6 +6,7 @@ import { libraryMatch } from "./intake.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError } from "./papers.js";
 import { extractPdf } from "./pdf.js";
+import { type Call as ZoteroCall, filingOf, preparedCalls } from "./zoteroMcp.js";
 
 /**
  * The upload-paper folder (PLAN.md, Intake, route 4): PDFs the owner put there are papers by the owner's say-so,
@@ -17,16 +18,17 @@ import { extractPdf } from "./pdf.js";
  * zotero-mcp downloads a file from GET /api/uploads/<sha256>.pdf on the LAN, named in ZOTERO_ATTACH_ALLOWED_HOSTS.
  */
 
-export type UploadState = "add" | "attach" | "confirm" | "match" | "prepared" | "filed" | "in_zotero" | "skipped" | "unreadable";
+export type UploadState = "add" | "attach" | "confirm" | "match" | "prepared" | "sent" | "filed" | "in_zotero" | "skipped" | "unreadable";
 
 export interface UploadRow {
   path: string; size: number; mtime: number; sha256: string; page_count: number | null; title: string | null;
   dois: string; arxiv: string; first_page: string | null; error: string | null; scanned_at: string;
 }
 
-type Call = { tool: "zotero_add_item" | "zotero_attach_file"; arguments: Record<string, unknown> };
+type Call = ZoteroCall;
 
 const ident = (sha: string) => `upload:${sha}`;
+export const uploadIdent = ident;
 const DOI = /\b(10\.\d{4,9}\/[^\s"'<>(){}[\]]+)/gi;
 /** arXiv ids as printed: new style (2101.00001) and old (hep-th/9901001, math.AG/0101001). */
 const ARXIV = /\barXiv:\s*(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?/gi;
@@ -145,16 +147,16 @@ export function uploadFile(s: Stores, sha: string): Uint8Array | null {
   }
 }
 
-interface IntakeRow { status: string; item_key: string | null; detail: string | null }
-const intakeRow = (s: Stores, sha: string) => s.data.prepare("SELECT status, item_key, detail FROM intake WHERE ident = ?").get(ident(sha)) as IntakeRow | undefined;
+interface IntakeRow { status: string; title: string | null; doi: string | null; item_key: string | null; detail: string | null }
+const intakeRow = (s: Stores, sha: string) => s.data.prepare("SELECT status, title, doi, item_key, detail FROM intake WHERE ident = ?").get(ident(sha)) as IntakeRow | undefined;
 
-function record(s: Stores, u: UploadRow, row: { status: string; item_key?: string | null; doi?: string | null; detail?: unknown }, by?: string): void {
+function record(s: Stores, u: UploadRow, row: { status: string; title?: string | null; item_key?: string | null; doi?: string | null; detail?: unknown }, by?: string): void {
   const t = now();
   s.data.prepare(`INSERT INTO intake (ident, input, status, title, doi, item_key, detail, updated_by, created_at, updated_at)
     VALUES (@ident, @input, @status, @title, @doi, @item_key, @detail, @by, @t, @t)
     ON CONFLICT (ident) DO UPDATE SET input = excluded.input, status = excluded.status, title = COALESCE(excluded.title, title), doi = COALESCE(excluded.doi, doi),
       item_key = COALESCE(excluded.item_key, item_key), detail = excluded.detail, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run({
-    ident: ident(u.sha256), input: u.path, status: row.status, title: u.title ?? basename(u.path), doi: row.doi ?? null, item_key: row.item_key ?? null,
+    ident: ident(u.sha256), input: u.path, status: row.status, title: row.title ?? u.title ?? basename(u.path), doi: row.doi ?? null, item_key: row.item_key ?? null,
     detail: row.detail === undefined ? null : JSON.stringify(row.detail), by: by ?? null, t,
   });
 }
@@ -188,6 +190,7 @@ export function uploadState(s: Stores, u: UploadRow): { state: UploadState; item
   const row = intakeRow(s, u.sha256);
   if (row?.status === "skipped") return { state: "skipped" };
   if (row?.status === "prepared") return { state: "prepared" };
+  if (row?.status === "sent") return { state: "sent" };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm" };
   const id = uploadIdentifier(u);
   // A guide only: filing looks the identifier up and checks the title before attaching anything.
@@ -216,7 +219,9 @@ export function uploadWorklist(s: Stores, args: { state?: UploadState; limit?: n
       identifier: id ? (id.kind === "doi" ? `doi:${id.doi}` : `arXiv:${id.arxiv}`) : null,
       ...(st.item ? { paper: st.item.key, citekey: st.item.citekey, zotero_title: st.item.title } : {}),
       ...(u.error ? { error: u.error } : {}),
-      ...(st.state === "confirm" && row?.detail ? { candidates: (JSON.parse(row.detail) as Metadata[]).slice(0, 3).map((m) => ({ doi: m.doi, title: m.title, year: m.year })) } : {}),
+      ...(st.state === "confirm" && row?.detail ? { candidates: (JSON.parse(row.detail) as Metadata[]).slice(0, 6).map((m) => ({ doi: m.doi, title: m.title, year: m.year, authors: m.authors.slice(0, 2), venue: m.venue })) } : {}),
+      ...((st.state === "prepared" || st.state === "sent") && row ? { filing: filingOf(row) } : {}),
+      size: u.size,
     };
   });
   const counts: Record<string, number> = {};
@@ -272,7 +277,7 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
     if (st.state === "prepared" && !args.doi) {
       const row = intakeRow(s, u.sha256);
-      const calls = row?.detail ? (JSON.parse(row.detail) as Call[]) : [];
+      const { calls } = preparedCalls(row?.detail ?? null);
       batch.push({ path: u.path, calls });
       results.push({ ...base, action: "prepared", ...(row?.item_key ? { paper: row.item_key } : {}), note: "Prepared earlier: these are the same calls. Once they're made, the next refresh shows the file as filed." });
       continue;
@@ -317,7 +322,7 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     if (existing) {
       if (hasPdf(s.db, existing.key)) { results.push({ ...base, action: "in_zotero", paper: existing.key, citekey: existing.citekey }); continue; }
       const call: Call = { tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } };
-      record(s, u, { status: "prepared", item_key: existing.key, doi, detail: [call] }, by);
+      record(s, u, { status: "prepared", title: metadata.title, item_key: existing.key, doi, detail: [call] }, by);
       batch.push({ path: u.path, calls: [call] });
       results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey, zotero_title: existing.title });
       continue;
@@ -327,7 +332,7 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
       { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
       { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256) } },
     ];
-    record(s, u, { status: "prepared", doi, detail: calls }, by);
+    record(s, u, { status: "prepared", title: metadata.title, doi, detail: calls }, by);
     batch.push({ path: u.path, calls });
     results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi });
   }

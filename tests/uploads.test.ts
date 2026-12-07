@@ -12,6 +12,8 @@ import type { Stores } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { serveHttp } from "../src/server.js";
 import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadWorklist } from "../src/uploads.js";
+import { uploadAction } from "../src/web/intakeForms.js";
+import { type ZoteroCaller, setZoteroConnector } from "../src/zoteroMcp.js";
 import { makePdf, prose } from "./fixtures.js";
 
 /** The upload-paper folder (src/uploads.ts): real PDFs in a temporary folder, Crossref stubbed. */
@@ -61,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setZoteroConnector(null);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -126,7 +129,7 @@ describe("the folder", () => {
     s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode) VALUES ('PNEW0001', 1, 'NEW00001', 'application/pdf', 'imported_file')").run();
     s.db.prepare("INSERT INTO files (attachment_key, status, page_count, checked_at, sha256) VALUES ('PNEW0001', 'indexed', 2, 't', ?)").run(shaNew);
     expect(uploadWorklist(s, { state: "filed" }).files.map((f) => f.path)).toEqual(["mobility.pdf"]);
-    expect(await intakePage(s)).toContain("Filed: clear from the folder");
+    expect(await intakePage(s)).toContain("Filed: clear these from the folder");
 
     await fileUploads(s, { files: ["none.pdf"], skip: true });
     expect(uploadWorklist(s, { state: "skipped" }).files.map((f) => f.path)).toEqual(["none.pdf"]);
@@ -203,5 +206,79 @@ describe("the folder", () => {
     put("single.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(15)]]);
     await scanUploads(s);
     expect(Object.fromEntries(uploadWorklist(s).files.map((f) => [f.path, f.state]))).toEqual({ "short.pdf": "match", "single.pdf": "add" });
+  });
+});
+
+/** zotero-mcp stood in for: it records each call, and add_item reports a new key. */
+function fakeZotero(fail: (tool: string, n: number) => string | null = () => null) {
+  const calls: { tool: string; args: Record<string, unknown> }[] = [];
+  setZoteroConnector(async () => ({
+    async call(tool, args) {
+      calls.push({ tool, args });
+      const error = fail(tool, calls.length);
+      if (error) throw new Error(error);
+      return tool === "zotero_add_item" ? "Added **Occupational Mobility and Meaning**\n\nItem key: `NEWKEY01`\n" : "Attached.";
+    },
+    async close() {},
+  }) satisfies ZoteroCaller);
+  return calls;
+}
+
+describe("filing from the intake page", () => {
+  it("looks a file up first, then files it through zotero-mcp, and resumes a filing that stopped", async () => {
+    const sha = put("mobility.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(16)]]);
+    await scanUploads(s);
+    let attachFails = true;
+    const calls = fakeZotero((tool) => (tool === "zotero_attach_file" && attachFails ? "Error: the download timed out" : null));
+
+    // Not looked up yet: File only looks it up, so the person sees what filing would do first.
+    const first = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
+    expect(first.message).toContain("1 ready to add");
+    expect(first.message).toContain("press File again");
+    expect(calls).toEqual([]);
+    expect(await intakePage(s)).toContain("Adds <strong>Occupational Mobility and Meaning</strong>");
+
+    // The attach fails: the item was added, so the retry attaches to it instead of adding it again.
+    const second = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
+    expect(second.message).toContain("stopped: Error: the download timed out");
+    expect(uploadWorklist(s).files[0].state).toBe("prepared");
+    attachFails = false;
+    const third = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
+    expect(third.sync).toBe(true);
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_attach_file"]);
+    expect(calls[2].args).toEqual({ item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` });
+    expect(uploadWorklist(s).files[0]).toMatchObject({ state: "sent", filing: { paper: "NEWKEY01", does: "sent" } });
+    // Filing it again does nothing more.
+    await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
+    expect(calls).toHaveLength(3);
+  });
+
+  it("files a picked candidate in the same press, ticked or not", async () => {
+    const sha = put("unnamed.pdf", [["Some Title Not Found Anywhere", prose(17)]]);
+    await scanUploads(s);
+    await fileUploads(s, { files: [sha] });
+    expect(uploadWorklist(s).files[0].state).toBe("confirm");
+    const calls = fakeZotero();
+    const out = await uploadAction(s, new URLSearchParams([["do", "file"], [`doi:${sha}`, "10.1000/work.7"]]));
+    expect(out.message).toContain("Sent 1 filing");
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file"]);
+    expect(calls[0].args).toMatchObject({ source: "10.1000/work.7", source_type: "doi" });
+  });
+
+  it("takes form posts from its own page only, and shows what was done", async () => {
+    const sha = put("skip.pdf", [["A Paper To Skip", prose(18)]]);
+    await scanUploads(s);
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    vi.unstubAllGlobals();
+    const body = new URLSearchParams([["do", "skip"], ["file", sha]]);
+    expect((await fetch(`${base}/admin/intake/uploads`, { method: "POST", body, headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    const res = await fetch(`${base}/admin/intake/uploads`, { method: "POST", body, headers: { "sec-fetch-site": "same-origin" }, redirect: "manual" });
+    expect(res.status).toBe(303);
+    const page = await fetch(new URL(res.headers.get("location")!, base));
+    expect(page.headers.get("content-security-policy")).toContain("script-src 'sha256-");
+    expect(await page.text()).toContain("Skipped 1 file.");
+    expect(await (await fetch(`${base}/admin/intake?done=forged`)).text()).not.toContain('<p class="notice">');
   });
 });

@@ -1,5 +1,4 @@
-import { calibreWorklist } from "./calibre.js";
-import { uploadWorklist } from "./uploads.js";
+import { calibreSection, uploadSection } from "./web/intakeForms.js";
 import { PAPER_TYPES, now } from "./db.js";
 import {
   type Identifier, type Metadata, type OpenAccess, LookupError, lookupArxiv, lookupDoi, lookupPmid, normalizeDoi, openAccessForDoi,
@@ -375,8 +374,11 @@ function countBy(values: string[]): Record<string, number> {
 
 const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
-/** The intake page's body (src/web/admin.ts frames it): the worklist to read. It changes nothing; an agent files what the owner approves. */
-export async function intakePage(s: Stores): Promise<string> {
+/**
+ * The intake page's body (src/web/admin.ts frames it). The papers in Zotero without a PDF are for reading: an agent
+ * files what the owner approves. The upload-paper and Calibre sections are forms (src/web/intakeForms.ts).
+ */
+export async function intakePage(s: Stores, done: { uploads?: string | null; calibre?: string | null } = {}): Promise<string> {
   const w = await intakeWorklist(s, { limit: 500 }, false);
   const m = w.missing_pdf;
   const table = (rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) => rows.length
@@ -387,51 +389,15 @@ export async function intakePage(s: Stores): Promise<string> {
     `<section><h2>${esc(title)} <span class="count">${rows.length}</span></h2><p>${intro}</p>${table(rows, extra)}</section>`;
   const lookups = w.lookups.items;
   return `<h1>Intake</h1>
-<p class="how">This page changes nothing. To file, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve. <em>file_paper</em> with skip takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
+<p class="how">Files from the upload-paper folder and Calibre can be filed from their sections below. For papers already in Zotero without a PDF, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve. <em>file_paper</em> with skip takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
 ${section("Free copy found", "In Zotero without a PDF; a free copy exists.", m.free_copy, (r) => r.pdf ? `<a href="${esc(r.pdf)}">PDF</a> ${esc(r.version ?? "")}` : "")}
 ${section("Not checked yet", "In Zotero without a PDF, with a DOI not checked for a free copy in 30 days.", m.not_checked)}
 ${section("No free copy known", "A person supplies the PDF (Paperless, a library, the author).", m.no_free_copy, (r) => `checked ${esc(r.checked)}`)}
 ${section("No DOI", "In Zotero without a PDF or a DOI.", m.no_doi)}
-${uploadSection(s)}
-${calibreSection(s)}
+${uploadSection(s, done.uploads ?? null)}
+${calibreSection(s, done.calibre ?? null)}
 <section><h2>Lookups <span class="count">${lookups.length}</span></h2><p>References waiting on a person to confirm a match, identifiers with no record, and filings prepared but not yet in Zotero with a PDF.</p>
 ${lookups.length ? `<table><thead><tr><th>Status</th><th>Input</th><th>Title or candidates</th><th>Updated</th></tr></thead><tbody>${lookups.map((l) =>
     `<tr><td>${esc(l.status)}</td><td>${esc(l.input)}</td><td>${l.candidates ? l.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>") : esc(l.title)}</td><td>${esc(l.updated)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
 </section>`;
-}
-
-/** The Calibre migration's records (src/calibre.ts), grouped by where each stands. */
-function calibreSection(s: Stores): string {
-  const w = calibreWorklist(s, { limit: 5000 });
-  if (!w.total && !w.returned) {
-    return `<section><h2>From Calibre</h2><p class="empty">${w.error ? `Not copied: ${esc(w.error)}` : "corpus-mcp lists no Calibre records that look like papers yet."}</p></section>`;
-  }
-  const order = ["confirm", "match", "add", "attach", "prepared", "in_zotero_not_paper", "filed"] as const;
-  const label: Record<string, string> = {
-    confirm: "Waiting on a person", match: "No identifier", add: "To add", attach: "To attach", prepared: "Prepared", in_zotero_not_paper: "In Zotero, not a paper", filed: "Filed",
-  };
-  const rows = order.flatMap((state) => w.records.filter((r) => r.state === state));
-  return `<section><h2>From Calibre <span class="count">${w.total}</span></h2>
-<p>Records corpus-mcp says look like papers. Ask an agent to <em>file_calibre_papers</em> a batch: it prepares the zotero-mcp calls for you to approve. ${Object.entries(w.counts).map(([k, n]) => `${esc(label[k] ?? k)}: ${n}`).join(" · ")}${w.returned ? ` · Returned as books: ${w.returned}` : ""}</p>
-<table><thead><tr><th>State</th><th>Record</th><th>Title</th><th>Identifier</th><th>Signals</th></tr></thead><tbody>${rows.map((r) =>
-    `<tr><td>${esc(label[r.state] ?? r.state)}</td><td><code>${esc(r.book_id)}</code></td><td>${esc(r.title)}${r.authors.length ? `<div class="note">${esc(r.authors.join("; "))}${r.year ? ` · ${esc(r.year)}` : ""}${r.pages ? ` · ${esc(r.pages)} pp.` : ""}</div>` : ""}${r.paper ? `<div class="note">Zotero <code>${esc(r.citekey ?? r.paper)}</code></div>` : ""}${"candidates" in r && r.candidates ? `<div class="note">${r.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>")}</div>` : ""}</td><td>${r.identifier ? `<code>${esc(r.identifier)}</code>` : ""}</td><td>${esc(r.signals.join(", "))}</td></tr>`).join("")}</tbody></table></section>`;
-}
-
-/** The upload-paper folder's PDFs (src/uploads.ts), grouped by where each stands. */
-function uploadSection(s: Stores): string {
-  const w = uploadWorklist(s, { limit: 5000 });
-  // Unreadable folder: the rows are from the last scan and can't be served, so none is listed as actionable.
-  if (!w.total || w.error) {
-    return `<section><h2>From upload-paper</h2><p class="empty">${w.error ? `Not scanned: ${esc(w.error)}` : s.config.uploadDir ? "No PDFs in the folder." : "The folder is off (PAPERS_UPLOAD_DIR)."}</p></section>`;
-  }
-  const label: Record<string, string> = {
-    confirm: "Waiting on a person", match: "No identifier", add: "To add", attach: "To attach", prepared: "Prepared", in_zotero: "In Zotero with a PDF",
-    filed: "Filed: clear from the folder", skipped: "Skipped", unreadable: "Unreadable",
-  };
-  const order = ["confirm", "match", "add", "attach", "prepared", "unreadable", "in_zotero", "filed", "skipped"];
-  const rows = order.flatMap((state) => w.files.filter((f) => f.state === state));
-  return `<section><h2>From upload-paper <span class="count">${w.total}</span></h2>
-<p>PDFs you put in the folder. Ask an agent to <em>file_uploads</em> a batch: it prepares the zotero-mcp calls for you to approve. ${Object.entries(w.counts).map(([k, n]) => `${esc(label[k] ?? k)}: ${n}`).join(" · ")}</p>
-<table><thead><tr><th>State</th><th>File</th><th>Identifier</th><th>Zotero</th></tr></thead><tbody>${rows.map((f) =>
-    `<tr><td>${esc(label[f.state] ?? f.state)}</td><td>${esc(f.path)}${f.pages ? `<div class="note">${esc(f.pages)} pp.</div>` : ""}${f.error ? `<div class="note">${esc(f.error)}</div>` : ""}${"candidates" in f && f.candidates ? `<div class="note">${f.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>")}</div>` : ""}</td><td>${f.identifier ? `<code>${esc(f.identifier)}</code>` : ""}</td><td>${"paper" in f && f.paper ? `<code>${esc(f.citekey ?? f.paper)}</code>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
 }

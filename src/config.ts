@@ -63,6 +63,8 @@ export interface Config {
   selfUrl: string;
   /** corpus-mcp on the LAN, which lists the Calibre records that look like papers; null when off. */
   corpusUrl: string | null;
+  /** zotero-mcp's MCP endpoint on the LAN, which the intake page files through; null when off. */
+  zoteroMcpUrl: string | null;
   /** quote-mcp on the LAN, where the Reader's quotes are kept; null when off. */
   quoteMcpUrl: string | null;
   stagingCollection: string;
@@ -82,6 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const holdings = value(env, "PAPERS_HOLDINGS_URL") ?? "http://holdings-mcp.localdomain:8000";
   const quoteMcp = value(env, "PAPERS_QUOTE_MCP_URL") ?? "http://quote-mcp.localdomain:8000";
   const corpus = value(env, "PAPERS_CORPUS_URL") ?? "http://corpus-mcp.localdomain:8000";
+  const zoteroMcp = value(env, "PAPERS_ZOTERO_MCP_URL") ?? "http://zotero-mcp.localdomain:8000/mcp";
   const uploads = value(env, "PAPERS_UPLOAD_DIR") ?? "/mnt/upload-paper";
   return {
     dbPath: value(env, "PAPERS_DB") ?? "data/papers.db",
@@ -96,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     holdingsUrl: holdings.toLowerCase() === "off" ? null : holdings.replace(/\/$/, ""),
     quoteMcpUrl: quoteMcp.toLowerCase() === "off" ? null : quoteMcp.replace(/\/+$/, ""),
     corpusUrl: corpus.toLowerCase() === "off" ? null : corpus.replace(/\/+$/, ""),
+    zoteroMcpUrl: zoteroMcp.toLowerCase() === "off" ? null : zoteroMcp,
     uploadDir: uploads.toLowerCase() === "off" ? null : uploads,
     selfUrl: (value(env, "PAPERS_SELF_URL") ?? "http://papers-mcp.localdomain:8000").replace(/\/+$/, ""),
     stagingCollection: value(env, "PAPERS_STAGING_COLLECTION") ?? "Papers MCP/Staging",

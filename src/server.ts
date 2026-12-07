@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -13,10 +14,12 @@ import { renderPublic } from "./public/site.js";
 import { refreshMirror } from "./refresh.js";
 import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
+import { INTAKE_CSP_SCRIPT, calibreAction, uploadAction } from "./web/intakeForms.js";
 import { FAVICON } from "./web/layout.js";
+import { ZoteroMcpError } from "./zoteroMcp.js";
 import { QuoteMcpError, saveReaderQuote } from "./quoteMcp.js";
 import { READER_CSP, adminPaper, readerPage, readerPages, readerTarget } from "./web/reading.js";
-import { type Stores, papersFeed, papersStatus } from "./papers.js";
+import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
 
 /**
  * Streamable HTTP at /mcp (stateless: a fresh server per request, JSON responses), on holdings-mcp's pattern.
@@ -30,6 +33,8 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /api/papers/filed       LAN only: corpus-mcp's list of Calibre records filed and indexed here, or returned (src/calibre.ts)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
+ *   POST /admin/intake/(uploads|calibre)  the intake page's forms: look up, file through zotero-mcp, skip or return
+ *                               (src/web/intakeForms.ts); back to the page with what was done
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
  *   POST /admin/papers/<pdf>/quotes  the Reader's save, to quote-mcp (src/quoteMcp.ts)
@@ -114,6 +119,30 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         await options.refreshNow();
         return void res.writeHead(303, { location: `/admin?synced=${mirror ? "mirror_failed" : "1"}` }).end();
       }
+      const form = url.pathname.match(/^\/admin\/intake\/(uploads|calibre)$/);
+      if (form) {
+        const text = { "content-type": "text/plain; charset=utf-8" };
+        if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
+        // Only from the intake page itself: a page elsewhere can't make the browser file anything.
+        if (!sameOrigin(req)) return void res.writeHead(403, text).end("File from the intake page.");
+        const fields = await readForm(req);
+        if (!fields) return void res.writeHead(413, text).end("Too much in one form.");
+        const section = form[1] as "uploads" | "calibre";
+        let message: string;
+        let sync = false;
+        try {
+          ({ message, sync } = await (section === "uploads" ? uploadAction : calibreAction)(s, fields, savedBy(who)));
+        } catch (error) {
+          if (!(error instanceof ToolError || error instanceof ZoteroMcpError)) throw error;
+          message = error.message;
+        }
+        // Filed: the sync that shows them filed starts now, in the background, as the dashboard's button does.
+        if (sync && options.refreshNow) {
+          const refreshNow = options.refreshNow;
+          void refreshMirror(s.config.zotero.apiBase).then(() => refreshNow()).catch((error) => console.error(`Sync after filing: ${(error as Error).message}`));
+        }
+        return void res.writeHead(303, { location: `/admin/intake?done=${remember({ [section]: message })}#${section}` }).end();
+      }
       const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes$/);
       if (save) {
         if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST a quote." }));
@@ -178,6 +207,34 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
 const MAX_BODY = 64 * 1024;
 
 /** A JSON request body, or undefined when it is too large or not JSON. */
+/** A form post's fields, or null past MAX_BODY. */
+async function readForm(req: http.IncomingMessage): Promise<URLSearchParams | null> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) return null;
+    chunks.push(chunk as Buffer);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+/**
+ * What an intake form did, for the page it redirects to: kept here by a random token for ten minutes, so the page
+ * shows only messages this server wrote.
+ */
+const notices = new Map<string, { at: number; done: { uploads?: string; calibre?: string } }>();
+function remember(done: { uploads?: string; calibre?: string }): string {
+  const cutoff = Date.now() - 600_000;
+  for (const [k, v] of notices) if (v.at < cutoff) notices.delete(k);
+  const token = randomBytes(9).toString("base64url");
+  notices.set(token, { at: Date.now(), done });
+  return token;
+}
+const recall = (token: string | null) => (token ? notices.get(token)?.done ?? {} : {});
+
+const INTAKE_CSP = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src ${INTAKE_CSP_SCRIPT}; form-action 'self'; frame-ancestors 'none'`;
+
 async function readJson(req: http.IncomingMessage): Promise<unknown> {
   let size = 0;
   const chunks: Buffer[] = [];
@@ -281,7 +338,7 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   const path = url.pathname.replace(/\/+$/, "");
   if (path === "/admin") return { html: await adminDashboard(s, c, url.searchParams.get("synced")) };
   if (path === "/admin/papers") return { html: adminPapers(s, c, url.searchParams) };
-  if (path === "/admin/intake") return { html: await adminIntake(s, c) };
+  if (path === "/admin/intake") return { html: await adminIntake(s, c, recall(url.searchParams.get("done"))), csp: INTAKE_CSP };
   const paper = path.match(/^\/admin\/papers\/([^/]+)(?:\/(read|pages))?$/);
   if (!paper) return null;
   const [, id, view] = paper;
