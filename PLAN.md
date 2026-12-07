@@ -220,7 +220,8 @@ Paperless.
    for the Reader (`GET /api/papers/quotes?item=`) and saves a selection.
    Built on both sides: the Reader highlights a paper's quotes and saves a
    selection through quote-mcp.
-6. **Calibre migration** (decided 2026-12-06: papers have one home). Every
+6. **Calibre migration** (decided 2026-12-06: papers have one home; shapes
+   agreed with corpus-mcp 2026-12-07, papers-mcp's side in src/calibre.ts). Every
    paper now in Calibre moves to Zotero and papers-mcp:
    1. *Inventory* (corpus-mcp): mark the Calibre records that look like
       papers and list them, with any DOI, arXiv id, ISBN, title, and authors

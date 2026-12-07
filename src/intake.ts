@@ -1,3 +1,4 @@
+import { calibreWorklist } from "./calibre.js";
 import { PAPER_TYPES, now } from "./db.js";
 import {
   type Identifier, type Metadata, type OpenAccess, LookupError, lookupArxiv, lookupDoi, lookupPmid, normalizeDoi, openAccessForDoi,
@@ -292,7 +293,7 @@ function missingPdf(s: Stores): MissingRow[] {
  */
 function reconcile(s: Stores, write: boolean): Map<string, string> {
   const done = new Map<string, string>();
-  const pending = s.data.prepare("SELECT ident, doi, item_key FROM intake WHERE status = 'prepared'").all() as { ident: string; doi: string | null; item_key: string | null }[];
+  const pending = s.data.prepare("SELECT ident, doi, item_key FROM intake WHERE status = 'prepared' AND ident NOT LIKE 'calibre:%'").all() as { ident: string; doi: string | null; item_key: string | null }[];
   for (const p of pending) {
     const item = p.item_key ? (s.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE key = ? AND trashed = 0`).get(p.item_key) as ItemRow | undefined) ?? null
       : libraryMatch(s, { ...identFields(p.ident), ...(p.doi ? { doi: p.doi } : {}) });
@@ -343,7 +344,7 @@ export async function intakeWorklist(s: Stores, args: WorklistArgs = {}, write =
       else groups.no_free_copy.push({ ...row, checked: oa.checked_at.slice(0, 10) });
     }
   }
-  const waiting = s.data.prepare("SELECT ident, input, status, title, doi, item_key, detail, updated_at FROM intake WHERE status IN ('confirm', 'not_found', 'prepared') ORDER BY updated_at DESC")
+  const waiting = s.data.prepare("SELECT ident, input, status, title, doi, item_key, detail, updated_at FROM intake WHERE status IN ('confirm', 'not_found', 'prepared') AND ident NOT LIKE 'calibre:%' ORDER BY updated_at DESC")
     .all() as { ident: string; input: string; status: string; title: string | null; doi: string | null; item_key: string | null; detail: string | null; updated_at: string }[];
   const lookups = waiting.filter((w) => !filed.has(w.ident)).map((w) => ({
     input: w.input, status: w.status, title: w.title, doi: w.doi, paper: w.item_key, updated: w.updated_at.slice(0, 10),
@@ -390,8 +391,26 @@ ${section("Free copy found", "In Zotero without a PDF; a free copy exists.", m.f
 ${section("Not checked yet", "In Zotero without a PDF, with a DOI not checked for a free copy in 30 days.", m.not_checked)}
 ${section("No free copy known", "A person supplies the PDF (Paperless, a library, the author).", m.no_free_copy, (r) => `checked ${esc(r.checked)}`)}
 ${section("No DOI", "In Zotero without a PDF or a DOI.", m.no_doi)}
+${calibreSection(s)}
 <section><h2>Lookups <span class="count">${lookups.length}</span></h2><p>References waiting on a person to confirm a match, identifiers with no record, and filings prepared but not yet in Zotero with a PDF.</p>
 ${lookups.length ? `<table><thead><tr><th>Status</th><th>Input</th><th>Title or candidates</th><th>Updated</th></tr></thead><tbody>${lookups.map((l) =>
     `<tr><td>${esc(l.status)}</td><td>${esc(l.input)}</td><td>${l.candidates ? l.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>") : esc(l.title)}</td><td>${esc(l.updated)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
 </section>`;
+}
+
+/** The Calibre migration's records (src/calibre.ts), grouped by where each stands. */
+function calibreSection(s: Stores): string {
+  const w = calibreWorklist(s, { limit: 5000 });
+  if (!w.total && !w.returned) {
+    return `<section><h2>From Calibre</h2><p class="empty">${w.error ? `Not copied: ${esc(w.error)}` : "corpus-mcp lists no Calibre records that look like papers yet."}</p></section>`;
+  }
+  const order = ["confirm", "match", "add", "attach", "prepared", "in_zotero_not_paper", "filed"] as const;
+  const label: Record<string, string> = {
+    confirm: "Waiting on a person", match: "No identifier", add: "To add", attach: "To attach", prepared: "Prepared", in_zotero_not_paper: "In Zotero, not a paper", filed: "Filed",
+  };
+  const rows = order.flatMap((state) => w.records.filter((r) => r.state === state));
+  return `<section><h2>From Calibre <span class="count">${w.total}</span></h2>
+<p>Records corpus-mcp says look like papers. Ask an agent to <em>file_calibre_papers</em> a batch: it prepares the zotero-mcp calls for you to approve. ${Object.entries(w.counts).map(([k, n]) => `${esc(label[k] ?? k)}: ${n}`).join(" · ")}${w.returned ? ` · Returned as books: ${w.returned}` : ""}</p>
+<table><thead><tr><th>State</th><th>Record</th><th>Title</th><th>Identifier</th><th>Signals</th></tr></thead><tbody>${rows.map((r) =>
+    `<tr><td>${esc(label[r.state] ?? r.state)}</td><td><code>${esc(r.book_id)}</code></td><td>${esc(r.title)}${r.authors.length ? `<div class="note">${esc(r.authors.join("; "))}${r.year ? ` · ${esc(r.year)}` : ""}${r.pages ? ` · ${esc(r.pages)} pp.` : ""}</div>` : ""}${r.paper ? `<div class="note">Zotero <code>${esc(r.citekey ?? r.paper)}</code></div>` : ""}${"candidates" in r && r.candidates ? `<div class="note">${r.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>")}</div>` : ""}</td><td>${r.identifier ? `<code>${esc(r.identifier)}</code>` : ""}</td><td>${esc(r.signals.join(", "))}</td></tr>`).join("")}</tbody></table></section>`;
 }

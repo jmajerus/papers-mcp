@@ -17,7 +17,7 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 4;
+export const INDEX_SCHEMA = 5;
 export const DATA_SCHEMA = 3;
 
 const INDEX = `
@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS open_access (
   source TEXT, checked_at TEXT NOT NULL
 );
 
+-- corpus-mcp's Calibre records that look like papers (src/calibre.ts), as last copied; JSON lists as text.
+CREATE TABLE IF NOT EXISTS calibre_candidates (
+  calibre_uuid TEXT PRIMARY KEY COLLATE NOCASE, book_id TEXT, title TEXT NOT NULL DEFAULT '', authors TEXT NOT NULL DEFAULT '[]', year INTEGER,
+  page_count INTEGER, sha256 TEXT, dois TEXT NOT NULL DEFAULT '[]', arxiv TEXT NOT NULL DEFAULT '[]', isbns TEXT NOT NULL DEFAULT '[]',
+  signals TEXT NOT NULL DEFAULT '[]', zotero TEXT
+);
+
 -- The library's collections, for the papers list's filter; empty when the Zotero API in use doesn't serve them.
 CREATE TABLE IF NOT EXISTS collections (key TEXT PRIMARY KEY, name TEXT NOT NULL, parent_key TEXT);
 `;
@@ -78,7 +85,8 @@ CREATE TABLE IF NOT EXISTS label_pins (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL
 );
 -- The intake queue's decisions (src/intake.ts), one row per paper: ident is doi:<doi>, arxiv:<id>, pmid:<id>,
--- zotero:<item key>, or ref:<pasted reference>. status: prepared (filing calls handed to an agent), confirm (a
+-- zotero:<item key>, ref:<pasted reference>, or calibre:<Calibre UUID> (src/calibre.ts; also returned, a record kept as a
+-- book). status: prepared (filing calls handed to an agent), confirm (a
 -- reference with candidates for a person to choose from), not_found, skipped, or filed (in Zotero with a PDF).
 CREATE TABLE IF NOT EXISTS intake (
   ident TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, title TEXT, doi TEXT, item_key TEXT, detail TEXT,

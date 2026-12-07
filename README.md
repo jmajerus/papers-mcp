@@ -109,7 +109,9 @@ On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with tex
 `POST /api/refresh` syncs and indexes now. For quote-mcp, on the LAN too, `POST /api/verify` checks a quote's words
 against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep where a quote is,
 `GET /api/anchors/changes?since=N` numbers every move, and `GET /api/papers/items` lists the papers with text
-(src/anchors.ts). `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
+(src/anchors.ts). For the Calibre migration, each refresh copies corpus-mcp's list of Calibre records that look like
+papers (`PAPERS_CORPUS_URL`), the `calibre_worklist` and `file_calibre_papers` tools prepare batches of zotero-mcp calls
+for the owner to approve, and `GET /api/papers/filed` tells corpus-mcp which records are filed here (src/calibre.ts). `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.
 
 ## License
