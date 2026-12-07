@@ -5,7 +5,7 @@ import { type Anchor, anchorChanges, deleteAnchor, itemsFeed, reanchorAnchors, s
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Stores } from "../src/papers.js";
-import { serveHttp } from "../src/server.js";
+import { savedBy, serveHttp } from "../src/server.js";
 
 /** quote-mcp's verify, anchors, change feed, and items feed (src/anchors.ts). */
 
@@ -198,5 +198,72 @@ describe("the items feed and the HTTP routes", () => {
     const items = await fetch(`${base}/api/papers/items`);
     const etag = items.headers.get("etag")!;
     expect((await fetch(`${base}/api/papers/items`, { headers: { "if-none-match": etag } })).status).toBe(304);
+  });
+});
+
+describe("the Reader's quotes, through quote-mcp", () => {
+  const posted: Record<string, unknown>[] = [];
+  let quoteMcp: string;
+
+  async function fakeQuoteMcp(): Promise<string> {
+    const { createServer } = await import("node:http");
+    const server = createServer(async (req, res) => {
+      const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      if (req.method === "GET" && req.url === `/api/papers/quotes?item=${encodeURIComponent(`zotero:${LIB}/AAAA1111`)}`) {
+        return send(200, { item: { library: LIB, key: "AAAA1111" }, quotes: [
+          { id: 1, comment: "on page one", tags: ["work"], flags: [], admin_path: "/admin/quotes/1" },
+          { id: 2, comment: null, tags: ["ligatures"], flags: [], admin_path: "/admin/quotes/2" },
+          { id: 3, comment: null, tags: [], flags: [], admin_path: "/admin/quotes/3" },
+        ] });
+      }
+      if (req.method === "POST" && req.url === "/api/papers/quotes") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        posted.push(body);
+        if (body.text === "nowhere") return send(422, { error: "no-match", message: "Not in the paper.", closest: [{ file_page: 2, snippet: "…" }] });
+        return send(201, { saved: true, quote: { id: 9 }, warnings: [] });
+      }
+      send(404, { error: "not found" });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  beforeEach(async () => {
+    quoteMcp ??= await fakeQuoteMcp();
+    s.config = loadConfig({ PAPERS_ZOTERO_LIBRARY: LIB, PAPERS_QUOTE_MCP_URL: quoteMcp });
+  });
+
+  it("highlights the quotes anchored on this PDF's pages, where the anchors here put them", async () => {
+    const { readerPages } = await import("../src/web/reading.js");
+    storeAnchor(s, { quote_id: 1, anchor: anchorOf() });
+    storeAnchor(s, { quote_id: 2, anchor: anchorOf("doe2021work", "it was different after all") });
+    // Quote 3 has no anchor here, so it isn't highlighted.
+    const one = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=1")))!;
+    expect(one.quotes).toEqual([{ id: 1, start_page: 1, start_offset: anchorOf().start_offset, end_page: 1, end_offset: anchorOf().end_offset, comment: "on page one", tags: ["work"], flags: [] }]);
+    expect(one.quote_tags).toEqual(["ligatures", "work"]);
+    const both = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=2")))!;
+    expect(both.quotes.map((q) => q.id)).toEqual([1, 2]);
+  });
+
+  it("saves a selection as the person signed in, from the Reader only", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const save = (body: unknown, headers: Record<string, string> = { "sec-fetch-site": "same-origin", "content-type": "application/json" }) =>
+      fetch(`${base}/admin/papers/PAAAA1111/quotes`, { method: "POST", headers, body: JSON.stringify(body) });
+    const ok = await save({ text: "A closing remark", page: 2, comment: "end", tags: ["x"], request_id: "r1" });
+    expect(await ok.json()).toEqual({ saved: true, quote: { id: 9 }, warnings: [] });
+    expect(posted.at(-1)).toEqual({ work: `zotero:${LIB}/AAAA1111`, text: "A closing remark", file_page: 2, comment: "end", tags: ["x"], request_id: "r1", by: "LAN" });
+    expect(await (await save({ text: "nowhere", page: 1 })).json()).toMatchObject({ saved: false, reason: "Not in the paper.", closest: [{ page: 2 }] });
+    expect((await save({ text: "x" }, { "sec-fetch-site": "cross-site", "content-type": "application/json" })).status).toBe(403);
+    expect((await save({ text: "x" }, { "sec-fetch-site": "same-origin", "content-type": "text/plain" })).status).toBe(415);
+    expect((await save({ text: "" })).status).toBe(400);
+    expect(savedBy({ via: "access", email: "a@example.org", subject: "s1" })).toBe("a@example.org");
+    expect(savedBy({ via: "access", subject: "s1" })).toBe("access:s1");
+    const redirect = await fetch(`${base}/admin/quotes/9`, { redirect: "manual" });
+    expect(redirect.headers.get("location")).toBe(`${quoteMcp}/admin/quotes/9`);
   });
 });

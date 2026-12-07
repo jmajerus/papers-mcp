@@ -68,8 +68,9 @@ requires one.
 See [docs/public-site.md](docs/public-site.md) for what's public and how to turn it on.
 
 The Reader is [`@jmajerus/reader`](https://github.com/jmajerus/corpus-mcp/tree/main/packages/reader), shared with
-corpus-mcp: a few pages at a time with their printed numbers and sections, jumps by page and section. It's read-only
-until quotes come to papers (stage 5). Its page is the only one with a script, allowed by its hash in that page's CSP.
+corpus-mcp: a few pages at a time with their printed numbers and sections, jumps by page and section. It highlights the paper's
+quotes from quote-mcp (a click opens the quote in quote-mcp's admin), and saves a selection there as a new quote,
+checked against the paper and recorded as the person signed in (`PAPERS_QUOTE_MCP_URL`, `off` to turn it off). Its page is the only one with a script, allowed by its hash in that page's CSP.
 "Show in Zotero" and "Open in Zotero" are `zotero://` links, which Zotero's desktop app opens. The collection filter
 needs the Zotero API in use to serve `/collections`; holdings-mcp's mirror doesn't yet, so with it the filter is
 hidden.

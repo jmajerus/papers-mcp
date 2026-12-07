@@ -218,6 +218,8 @@ Paperless.
    feed, and `GET /api/papers/items`, which quote-mcp mirrors to send a Zotero
    item's quotes here (built first). quote-mcp then serves a paper's quotes
    for the Reader (`GET /api/papers/quotes?item=`) and saves a selection.
+   Built on both sides: the Reader highlights a paper's quotes and saves a
+   selection through quote-mcp.
 6. **Calibre migration** (decided 2026-12-06: papers have one home). Every
    paper now in Calibre moves to Zotero and papers-mcp:
    1. *Inventory* (corpus-mcp): mark the Calibre records that look like

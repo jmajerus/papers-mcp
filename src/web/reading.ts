@@ -1,4 +1,6 @@
 import { type ReaderPagesResponse, readerParts, readerRange } from "@jmajerus/reader";
+import { MAX_QUOTE } from "../anchors.js";
+import { QuoteMcpError, readerQuotes } from "../quoteMcp.js";
 import { type FileRow, type ItemRow, type Stores, ToolError, describe, files, resolvePaper } from "../papers.js";
 import { type AdminContext, badge, page } from "./admin.js";
 import { esc, num, scriptHash } from "./layout.js";
@@ -9,9 +11,11 @@ import { esc, num, scriptHash } from "./layout.js";
  *   /admin/papers/<key>            a paper: its details, collections, and PDFs, with links to both readers
  *   /admin/papers/<pdf>/read       the shared Reader (@jmajerus/reader) over a PDF's indexed text; given the
  *                                  paper's key, it opens the paper's first indexed PDF
- *   /admin/papers/<pdf>/pages      the Reader's JSON: ?start=&count= pages, with labels, sections, and outline
+ *   /admin/papers/<pdf>/pages      the Reader's JSON: ?start=&count= pages, with labels, sections, and outline,
+ *                                  and the paper's quotes from quote-mcp to highlight
+ *   POST /admin/papers/<pdf>/quotes  saves a selection to quote-mcp (src/quoteMcp.ts, src/server.ts)
  *
- * The Reader is read-only until quotes come to papers (stage 5): no save URL, no quotes highlighted.
+ * A highlight opens the quote in quote-mcp's admin (/admin/quotes/<id> redirects there), to edit or delete.
  * "Open in Zotero" links use the zotero:// scheme, which the desktop app answers.
  */
 
@@ -19,6 +23,10 @@ const READER = readerParts({
   path: "^/admin/papers/([^/]+)/read$",
   pagesUrl: "/admin/papers/{id}/pages",
   backUrl: "/admin/papers/{id}",
+  saveUrl: "/admin/papers/{id}/quotes",
+  quoteUrl: "/admin/quotes/{quote}",
+  maxQuote: MAX_QUOTE,
+  labels: { saved: "Saved quote #{id} in quote-mcp." },
 });
 /** The read page's CSP: the shared one, plus the Reader's own script and its fetches to this server. */
 export const READER_CSP = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src ${scriptHash(READER.script)}; connect-src 'self'; form-action 'self'; frame-ancestors 'none'`;
@@ -103,7 +111,7 @@ ${pdfs.length ? `<div class="scroll"><table><thead><tr><th>PDF</th><th>State</th
 }
 
 /** The PDF a read URL names: an attachment, or the paper's first readable PDF. */
-function readerTarget(s: Stores, id: string): { item: ItemRow; file: FileRow; redirect: boolean } | null {
+export function readerTarget(s: Stores, id: string): { item: ItemRow; file: FileRow; redirect: boolean } | null {
   const item = lookup(s, id);
   if (!item) return null;
   const pdfs = files(s, item.key);
@@ -127,7 +135,7 @@ export function readerPage(s: Stores, c: AdminContext, id: string): ReaderAnswer
 }
 
 /** What the Reader's script fetches: a range of pages, clamped, with the outline. Null when the PDF can't be read. */
-export function readerPages(s: Stores, id: string, params: URLSearchParams): ReaderPagesResponse | null {
+export async function readerPages(s: Stores, id: string, params: URLSearchParams): Promise<ReaderPagesResponse | null> {
   const target = readerTarget(s, id);
   if (!target || target.redirect) return null;
   const key = target.file.attachment_key;
@@ -141,8 +149,20 @@ export function readerPages(s: Stores, id: string, params: URLSearchParams): Rea
   const d = describe(target.item, s.config.zotero.library);
   return {
     title: d.title || d.paper, authors: d.authors, page_count: count, page_kind: "page", outline, start, end, pages,
-    quotes: [], citekey: d.citekey, zotero: pdfInZotero(s, key),
+    ...(await quotesFor(s, target.item.key, key, start - 1, end - 1)), citekey: d.citekey, zotero: pdfInZotero(s, key),
   };
+}
+
+/** The Reader's highlights: the paper's quotes from quote-mcp, or none, with why, when it can't be asked. */
+async function quotesFor(s: Stores, item: string, attachment: string, from: number, to: number) {
+  if (!s.config.quoteMcpUrl) return { quotes: [], quote_tags: [], quotes_error: "quote-mcp isn't set up here (PAPERS_QUOTE_MCP_URL)." };
+  try {
+    const { quotes, tags } = await readerQuotes(s, s.config.quoteMcpUrl, item, attachment, from, to);
+    return { quotes, quote_tags: tags };
+  } catch (error) {
+    if (error instanceof QuoteMcpError) return { quotes: [], quote_tags: [], quotes_error: error.message };
+    throw error;
+  }
 }
 
 /** The collection filter's choices: every collection that holds a paper, by path, with how many. */

@@ -1,0 +1,73 @@
+import type { ReaderQuote } from "@jmajerus/reader";
+import type { Stores } from "./papers.js";
+
+/**
+ * quote-mcp, where quotes are kept (PLAN.md stage 5). The Reader shows a paper's quotes from it and saves new
+ * ones to it, through its LAN-only /api/papers/quotes. A browser that came through the tunnel can't reach those
+ * routes, so this server calls them for the page, as corpus-mcp does for books.
+ */
+
+interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string }
+
+interface LocalAnchor { quote_id: number; attachment_key: string; start_page: number; start_offset: number; end_page: number; end_offset: number }
+
+export class QuoteMcpError extends Error {}
+
+async function call(base: string, method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  let res: Response;
+  try {
+    res = await fetch(base + path, {
+      method, signal: AbortSignal.timeout(15_000),
+      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+  } catch (error) {
+    throw new QuoteMcpError(`quote-mcp can't be reached (${(error as Error).message}).`);
+  }
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/${itemKey}`;
+
+/**
+ * The paper's quotes on stored pages from–to (0-based) of one PDF. Where each is comes from the anchors kept
+ * here, which follow every re-index and pin; quote-mcp only says which quotes there are, and their notes and
+ * tags. A quote whose anchor is orphaned, or on another of the paper's PDFs, isn't highlighted. tags are those
+ * on all the paper's quotes, for the save bar's suggestions.
+ */
+export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[] }> {
+  const r = await call(base, "GET", `/api/papers/quotes?item=${encodeURIComponent(work(s, itemKey))}`);
+  if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this paper's quotes.`);
+  const all = r.body.quotes as QuoteMcpQuote[];
+  const anchor = s.data.prepare("SELECT * FROM anchors WHERE quote_id = ? AND status = 'verified'");
+  const quotes: ReaderQuote[] = [];
+  for (const q of all) {
+    const a = anchor.get(q.id) as LocalAnchor | undefined;
+    if (!a || a.attachment_key !== attachment || a.start_page > to || a.end_page < from || q.flags.includes("anchor_lost")) continue;
+    quotes.push({
+      id: q.id, start_page: a.start_page + 1, start_offset: a.start_offset, end_page: a.end_page + 1, end_offset: a.end_offset,
+      comment: q.comment, tags: q.tags, flags: q.flags,
+    });
+  }
+  return { quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)) };
+}
+
+export interface ReaderSave { text: string; page?: number; comment?: string; tags?: string[]; request_id?: string }
+
+/**
+ * Saves the Reader's selection with quote-mcp's add_quote, recorded as the person saving it. The answer is what
+ * the page shows: saved (or already saved) with the quote, or not saved with a reason and the closest passages.
+ */
+export async function saveReaderQuote(s: Stores, base: string, itemKey: string, save: ReaderSave, by: string) {
+  const { page, ...rest } = save;
+  const r = await call(base, "POST", "/api/papers/quotes", { work: work(s, itemKey), ...rest, ...(page ? { file_page: page } : {}), by });
+  const b = r.body;
+  if (r.status === 201) return { saved: true, quote: b.quote, warnings: (b.warnings as string[] | undefined) ?? [] };
+  if (r.status === 200) return { saved: false, already: true, reason: (b.reason as string | undefined) ?? "Already saved.", quote: b.quote };
+  if (r.status === 422) {
+    // quote-mcp's closest passages name file_page; the Reader jumps to `page`.
+    const closest = ((b.closest as { file_page?: number; page?: number }[] | undefined) ?? []).map((c) => ({ ...c, page: c.page ?? c.file_page }));
+    return { saved: false, reason: (b.message as string | undefined) ?? "Not found in the paper.", closest };
+  }
+  if (r.status === 502 || r.status === 503) throw new QuoteMcpError("quote-mcp couldn't check the passage against this paper.");
+  throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
+}
