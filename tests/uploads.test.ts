@@ -12,7 +12,7 @@ import type { Stores } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { serveHttp } from "../src/server.js";
 import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadName, uploadWorklist } from "../src/uploads.js";
-import { uploadAction } from "../src/web/intakeForms.js";
+import { uploadAction, uploadSection } from "../src/web/intakeForms.js";
 import { ToolRefused, type ZoteroCaller, setZoteroConnector } from "../src/zoteroMcp.js";
 import { makePdf, prose } from "./fixtures.js";
 
@@ -129,7 +129,7 @@ describe("the folder", () => {
     s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode) VALUES ('PNEW0001', 1, 'NEW00001', 'application/pdf', 'imported_file')").run();
     s.db.prepare("INSERT INTO files (attachment_key, status, page_count, checked_at, sha256) VALUES ('PNEW0001', 'indexed', 2, 't', ?)").run(shaNew);
     expect(uploadWorklist(s, { state: "filed" }).files.map((f) => f.path)).toEqual(["mobility.pdf"]);
-    expect(await intakePage(s)).toContain("Filed: clear these from the folder");
+    expect(uploadSection(s)).toContain("Filed: clear these from the folder");
 
     await fileUploads(s, { files: ["none.pdf"], skip: true });
     expect(uploadWorklist(s, { state: "skipped" }).files.map((f) => f.path)).toEqual(["none.pdf"]);
@@ -239,7 +239,7 @@ describe("filing from the intake page", () => {
     expect(first.message).toContain("1 ready to add");
     expect(first.message).toContain("press File again");
     expect(calls).toEqual([]);
-    expect(await intakePage(s)).toContain("Adds <strong>Occupational Mobility and Meaning</strong>");
+    expect(uploadSection(s)).toContain("Adds <strong>Occupational Mobility and Meaning</strong>");
 
     // The attach fails: the item was added, so the retry attaches to it instead of adding it again.
     const second = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
@@ -287,7 +287,7 @@ describe("filing from the intake page", () => {
 
     expect((await press("file")).message).toContain("it may have been made");
     expect(uploadWorklist(s).files[0]).toMatchObject({ state: "stalled", filing: { does: "stalled", next: "zotero_attach_file", paper: "NEWKEY01" } });
-    expect(await intakePage(s)).toContain("Cut off mid-send: check Zotero");
+    expect(uploadSection(s)).toContain("Cut off mid-send: check Zotero");
     // Nothing retries it on its own: not File, not an agent, not Skip.
     expect((await press("file")).message).toContain("cut off mid-send (check Zotero)");
     expect((await fileUploads(s, { files: [sha] })).files[0].action).toBe("stalled");
@@ -396,7 +396,7 @@ describe("uploading from the browser", () => {
     expect(((await (await post("Mobility.pdf", other)).json()) as { message: string }).message).toBe("Uploaded Mobility (2).pdf.");
     expect(existsSync(join(dir, "Mobility (2).pdf"))).toBe(true);
 
-    const page = await (await fetch(`${base}/admin/intake?done=${a.token}`)).text();
+    const page = await (await fetch(`${base}/admin/upload?done=${a.token}`)).text();
     expect(page).toContain("Uploaded Mobility.pdf. copy.pdf is in the folder already, as Mobility.pdf. notes.pdf isn&#39;t a PDF.");
   });
 });

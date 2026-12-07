@@ -1,4 +1,4 @@
-import { calibreSection, uploadSection } from "./web/intakeForms.js";
+import { calibreSection, uploadSummary } from "./web/intakeForms.js";
 import { PAPER_TYPES, now } from "./db.js";
 import {
   type Identifier, type Metadata, type OpenAccess, LookupError, lookupArxiv, lookupDoi, lookupPmid, normalizeDoi, openAccessForDoi,
@@ -390,8 +390,8 @@ export async function intakePage(s: Stores, done: { uploads?: string | null; cal
     `<details class="group"><summary><strong>${esc(title)}</strong> <span class="count">${rows.length}</span> <span class="note">${intro}</span></summary>${table(rows, extra)}</details>`;
   const lookups = w.lookups.items;
   return `<h1>Intake</h1>
-<p class="how">New PDFs: <a href="#uploads">upload-paper</a> and <a href="#calibre">Calibre</a> are filed from their sections here. <a href="#missing">Papers in Zotero without a PDF</a> are filed by an agent.</p>
-${uploadSection(s, done.uploads ?? null)}
+<p class="how">New PDFs: <a href="/admin/upload">Upload</a> takes them from the browser or the upload-paper folder; <a href="#calibre">Calibre</a> records are filed from their section here. <a href="#missing">Papers in Zotero without a PDF</a> are filed by an agent.</p>
+${uploadSummary(s)}
 ${calibreSection(s, done.calibre ?? null)}
 <section><h2 id="missing">In Zotero without a PDF <span class="count">${m.free_copy.length + m.not_checked.length + m.no_free_copy.length + m.no_doi.length}</span></h2>
 <p class="note">To file these, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve; with skip it takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>

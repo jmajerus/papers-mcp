@@ -1,7 +1,7 @@
 import { intakePage, intakeWorklist } from "../intake.js";
 import { type Stores, papersStatus } from "../papers.js";
 import { esc, frame, num } from "./layout.js";
-import { INTAKE_CSS, INTAKE_SCRIPT } from "./intakeForms.js";
+import { INTAKE_CSS, INTAKE_SCRIPT, uploadSection } from "./intakeForms.js";
 import { collectionChoices } from "./reading.js";
 
 /**
@@ -12,14 +12,24 @@ import { collectionChoices } from "./reading.js";
  *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue, and a
  *                    "Sync with Zotero now" button (POST /admin/refresh, src/server.ts)
  *   /admin/papers    every paper with its PDFs' state, page-label source, and problems; filters by collection,
- *                    year, and venue; links to each paper's page and the Reader (src/web/reading.ts)
+ *                    year, and journal; sorts by citekey, title, year, journal, or date added; groups by journal;
+ *                    links to each paper's page and the Reader (src/web/reading.ts)
+ *   /admin/upload    the upload box and the upload-paper folder's files (src/web/intakeForms.ts)
+ *   /admin/journals, /collections, /citekeys, /health   the library's pages (src/web/library.ts)
+ *   /admin/quotes    the quotes anchored here (src/web/quotes.ts)
+ *   /admin/changes, /sync   what changed, and each refresh (src/web/history.ts)
+ *   /admin/about     version, settings, and the services papers-mcp uses (src/web/about.ts)
  *   /admin/intake    the intake worklist (what intake_worklist returns), and the forms that file PDFs from the
  *                    upload-paper folder and Calibre (POST /admin/intake/uploads and /admin/intake/calibre)
  */
 
 export interface AdminContext { who?: string; publicUrl?: string | null; publicPapers?: number | null; publicBuiltAt?: string | null; publicLevel: string }
 
-const NAV: [string, string][] = [["Dashboard", "/admin"], ["Papers", "/admin/papers"], ["Intake", "/admin/intake"]];
+const NAV: [string, string][] = [
+  ["Dashboard", "/admin"], ["Papers", "/admin/papers"], ["Journals", "/admin/journals"], ["Collections", "/admin/collections"],
+  ["Upload", "/admin/upload"], ["Intake", "/admin/intake"], ["Library health", "/admin/health"], ["Quotes", "/admin/quotes"],
+  ["Citekeys", "/admin/citekeys"], ["Changes", "/admin/changes"], ["Sync log", "/admin/sync"], ["About", "/admin/about"],
+];
 
 export const page = (c: AdminContext, title: string, current: string, body: string, extra: { css?: string; script?: string } = {}) =>
   frame({ site: "Papers admin", title, nav: NAV, current, who: c.who, ...extra }, body);
@@ -71,8 +81,23 @@ const SHOW: Record<string, [string, string]> = {
   file_labels: ["Labels are file positions", "f.label_source = 'file'"],
 };
 
+/** The papers list's orders; journal sorts by journal, then year. added is Zotero's date added. */
+const SORT: Record<string, [string, string]> = {
+  citekey: ["Citekey", "i.citekey IS NULL, i.citekey, i.title"],
+  title: ["Title", "i.title COLLATE NOCASE"],
+  year: ["Newest first", "i.year IS NULL, i.year DESC, i.title COLLATE NOCASE"],
+  year_asc: ["Oldest first", "i.year IS NULL, i.year, i.title COLLATE NOCASE"],
+  journal: ["Journal", "i.venue IS NULL, lower(trim(i.venue)), i.year DESC, i.title COLLATE NOCASE"],
+  added: ["Recently added", "json_extract(i.data, '$.dateAdded') DESC"],
+};
+
+/** A journal's name as papers-mcp groups it: case and stray spaces don't make two journals. */
+export const JOURNAL = "lower(trim(i.venue))";
+
 export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams): string {
   const show = SHOW[params.get("show") ?? ""] ? params.get("show")! : "pdf";
+  const sort = SORT[params.get("sort") ?? ""] ? params.get("sort")! : "citekey";
+  const group = params.get("group") === "journal" ? "journal" : "";
   const q = (params.get("q") ?? "").trim().slice(0, 200);
   const collection = (params.get("collection") ?? "").trim();
   const year = Number.parseInt(params.get("year") ?? "", 10) || null;
@@ -93,14 +118,15 @@ export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams)
     args.push(year);
   }
   if (venue) {
-    where += " AND i.venue = ?";
+    where += ` AND ${JOURNAL} = lower(trim(?))`;
     args.push(venue);
   }
   const list = s.db.prepare(`SELECT i.key, i.citekey, i.title, i.year, i.venue, i.item_type, i.doi, a.key AS attachment, f.status, f.error, f.page_count, f.label_source
     FROM items i LEFT JOIN attachments a ON a.parent_key = i.key AND a.trashed = 0 AND a.content_type = 'application/pdf' AND a.link_mode IN ('imported_file', 'imported_url')
     LEFT JOIN files f ON f.attachment_key = a.key
-    WHERE i.trashed = 0 AND ${SHOW[show][1]} ${where} ORDER BY i.citekey IS NULL, i.citekey, i.title LIMIT 1000`).all(...args) as PaperRow[];
-  const keep = { ...(q ? { q } : {}), ...(collection ? { collection } : {}), ...(year ? { year: String(year) } : {}), ...(venue ? { venue } : {}) };
+    WHERE i.trashed = 0 AND ${SHOW[show][1]} ${where} ORDER BY ${group ? "i.venue IS NULL, lower(trim(i.venue)), " : ""}${SORT[sort][1]} LIMIT 2000`).all(...args) as PaperRow[];
+  const keep = { ...(q ? { q } : {}), ...(collection ? { collection } : {}), ...(year ? { year: String(year) } : {}), ...(venue ? { venue } : {}),
+    ...(sort !== "citekey" ? { sort } : {}), ...(group ? { group } : {}) };
   const tabs = Object.entries(SHOW).map(([k, [label]]) => {
     const p = new URLSearchParams({ show: k, ...keep });
     return k === show ? `<strong>${label}</strong>` : `<a href="/admin/papers?${esc(p.toString())}">${label}</a>`;
@@ -108,23 +134,51 @@ export function adminPapers(s: Stores, c: AdminContext, params: URLSearchParams)
   const option = (value: string, label: string, selected: boolean) => `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
   const collections = collectionChoices(s);
   const years = s.db.prepare("SELECT DISTINCT year FROM items WHERE trashed = 0 AND year IS NOT NULL ORDER BY year DESC").pluck().all() as number[];
-  const venues = s.db.prepare("SELECT venue, COUNT(*) AS n FROM items WHERE trashed = 0 AND venue IS NOT NULL GROUP BY venue ORDER BY venue COLLATE NOCASE").all() as { venue: string; n: number }[];
+  // One entry per journal, under its most used spelling.
+  const venues = s.db.prepare(`SELECT (SELECT v.venue FROM items v WHERE v.trashed = 0 AND lower(trim(v.venue)) = lower(trim(i.venue)) GROUP BY v.venue ORDER BY COUNT(*) DESC, v.venue = trim(v.venue) DESC, v.venue LIMIT 1) AS venue,
+    COUNT(*) AS n FROM items i WHERE i.trashed = 0 AND i.venue IS NOT NULL AND trim(i.venue) != '' GROUP BY ${JOURNAL} ORDER BY ${JOURNAL}`).all() as { venue: string; n: number }[];
+  // A group's heading is its journal's name as the filter and the Journals tab give it, whatever the rows' order.
+  const names = new Map(venues.map((v) => [v.venue.trim().toLowerCase(), v.venue.trim()]));
   const filters = `<form class="filters" method="get"><input type="hidden" name="show" value="${esc(show)}">
 <input type="search" name="q" value="${esc(q)}" placeholder="Title, author, citekey, key, or DOI" aria-label="Search">
 ${collections.length ? `<select name="collection" aria-label="Collection">${option("", "Any collection", !collection)}${collections.map((k) => option(k.key, `${k.path} (${num(k.papers)})`, k.key === collection)).join("")}</select>` : ""}
 <select name="year" aria-label="Year">${option("", "Any year", !year)}${years.map((y) => option(String(y), String(y), y === year)).join("")}</select>
-<select name="venue" aria-label="Venue">${option("", "Any venue", !venue)}${venues.map((v) => option(v.venue, `${v.venue} (${num(v.n)})`, v.venue === venue)).join("")}</select>
+<select name="venue" aria-label="Journal">${option("", "Any journal", !venue)}${venues.map((v) => option(v.venue, `${v.venue} (${num(v.n)})`, v.venue.trim().toLowerCase() === venue.toLowerCase())).join("")}</select>
+<select name="sort" aria-label="Sort">${Object.entries(SORT).map(([k, [label]]) => option(k, label, k === sort)).join("")}</select>
+<label class="note"><input type="checkbox" name="group" value="journal"${group ? " checked" : ""}> Group by journal</label>
 <button>Show</button>${Object.keys(keep).length ? ` <a href="/admin/papers?show=${esc(show)}">Clear</a>` : ""}</form>`;
-  const paperLink = (r: PaperRow) => `/admin/papers/${encodeURIComponent(r.key)}`;
   const body = `<h1>Papers</h1><p class="sub">${num(list.length)} shown. ${tabs}</p>
 ${filters}
-${list.length ? `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year</th><th>Title</th><th>Venue</th><th>PDF</th><th class="num">Pages</th><th>Labels</th><th></th></tr></thead><tbody>${list.map((r) =>
+${!list.length ? '<p class="empty">No papers.</p>' : group ? byJournal(list, names).map(([name, rows]) => `<h2>${name ? `<a href="/admin/papers?${esc(new URLSearchParams({ show, venue: name }).toString())}">${esc(name)}</a>` : "No journal"} <span class="count">${num(rows.length)}</span></h2>${paperTable(rows)}`).join("") : paperTable(list)}`;
+  return page(c, "Papers", "/admin/papers", body);
+}
+
+/** Rows grouped by journal, in the order given, each under its journal's name (names: by lowercased, trimmed name). */
+function byJournal<T extends { venue: string | null }>(rows: T[], names: Map<string, string>): [string, T[]][] {
+  const groups = new Map<string, [string, T[]]>();
+  for (const r of rows) {
+    const k = (r.venue ?? "").trim().toLowerCase();
+    const g = groups.get(k) ?? groups.set(k, [names.get(k) ?? (r.venue ?? "").trim(), []]).get(k)!;
+    g[1].push(r);
+  }
+  return [...groups.values()];
+}
+
+function paperTable(list: PaperRow[]): string {
+  const paperLink = (r: PaperRow) => `/admin/papers/${encodeURIComponent(r.key)}`;
+  return `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year</th><th>Title</th><th>Journal</th><th>PDF</th><th class="num">Pages</th><th>Labels</th><th></th></tr></thead><tbody>${list.map((r) =>
     `<tr><td><a href="${esc(paperLink(r))}"><code>${esc(r.citekey ?? r.key)}</code></a></td><td>${esc(r.year)}</td><td>${esc(r.title)}${r.doi ? ` <a class="note" href="https://doi.org/${esc(r.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""))}">DOI</a>` : ""}</td><td>${esc(r.venue ?? "")}</td>
 <td>${r.attachment ? `${badge(r.status)}${r.error ? `<div class="note">${esc(r.error)}</div>` : ""}` : '<span class="note">none</span>'}</td><td class="num">${r.page_count ?? ""}</td><td>${esc(r.label_source ?? "")}</td>
-<td>${r.attachment && r.status === "indexed" ? `<a href="/admin/papers/${esc(encodeURIComponent(r.attachment))}/read">Read</a>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No papers.</p>'}`;
-  return page(c, "Papers", "/admin/papers", body);
+<td>${r.attachment && r.status === "indexed" ? `<a href="/admin/papers/${esc(encodeURIComponent(r.attachment))}/read">Read</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 export async function adminIntake(s: Stores, c: AdminContext, done: { uploads?: string | null; calibre?: string | null } = {}): Promise<string> {
   return page(c, "Intake", "/admin/intake", await intakePage(s, done), { css: INTAKE_CSS, script: INTAKE_SCRIPT });
+}
+
+/** /admin/upload: the upload box and the upload-paper folder's files, filed from here (src/web/intakeForms.ts). */
+export function adminUpload(s: Stores, c: AdminContext, done: { uploads?: string | null } = {}): string {
+  return page(c, "Upload", "/admin/upload", `<h1>Upload</h1>
+<p class="sub">PDFs of papers: drop them here, or put them in the upload-paper folder on the NAS. Each is read for its DOI or arXiv id, looked up, and filed into Zotero when you say.</p>
+${uploadSection(s, done.uploads ?? null)}`, { css: INTAKE_CSS, script: INTAKE_SCRIPT });
 }

@@ -17,7 +17,7 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 6;
+export const INDEX_SCHEMA = 7;
 export const DATA_SCHEMA = 3;
 
 const INDEX = `
@@ -84,6 +84,13 @@ CREATE INDEX IF NOT EXISTS upload_files_sha ON upload_files (sha256);
 
 -- The library's collections, for the papers list's filter; empty when the Zotero API in use doesn't serve them.
 CREATE TABLE IF NOT EXISTS collections (key TEXT PRIMARY KEY, name TEXT NOT NULL, parent_key TEXT);
+
+-- Each refresh (src/refresh.ts), for the admin's sync log: why it ran, how long it took, what it did, its errors.
+-- The last 500 are kept. log is the run's own lines.
+CREATE TABLE IF NOT EXISTS refresh_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, ms INTEGER NOT NULL,
+  fetched INTEGER, removed INTEGER, indexed INTEGER, failed INTEGER, error TEXT, log TEXT NOT NULL
+);
 `;
 
 const DATA = `

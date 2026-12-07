@@ -13,7 +13,11 @@ import { VERSION, createServer } from "./mcp.js";
 import { renderPublic } from "./public/site.js";
 import { refreshMirror } from "./refresh.js";
 import { publicStore } from "./public/store.js";
-import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
+import { adminDashboard, adminIntake, adminPapers, adminUpload, type AdminContext } from "./web/admin.js";
+import { adminAbout } from "./web/about.js";
+import { adminChanges, adminSyncLog } from "./web/history.js";
+import { adminCitekeys, adminCollections, adminHealth, adminJournals } from "./web/library.js";
+import { adminQuotes } from "./web/quotes.js";
 import { INTAKE_CSP_SCRIPT, calibreAction, uploadAction } from "./web/intakeForms.js";
 import { FAVICON } from "./web/layout.js";
 import { ZoteroMcpError } from "./zoteroMcp.js";
@@ -48,7 +52,7 @@ export interface ServeOptions {
   port: number;
   access?: RequestAccessConfig;
   accessKeys?: JWTVerifyGetKey;
-  refreshNow?: () => Promise<void>;
+  refreshNow?: (trigger?: string) => Promise<void>;
 }
 
 export function health(s: Stores) {
@@ -101,7 +105,7 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         if (url.pathname === "/api/refresh") {
           if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST to refresh." }));
           if (!options.refreshNow) return void res.writeHead(503, json).end(JSON.stringify({ error: "This server doesn't refresh." }));
-          await options.refreshNow();
+          await options.refreshNow("api");
           return void res.writeHead(200, json).end(JSON.stringify(health(s)));
         }
         return void res.writeHead(404, json).end(JSON.stringify({ error: "Not found." }));
@@ -117,7 +121,7 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         if (!options.refreshNow) return void res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("This server doesn't refresh.");
         const mirror = await refreshMirror(s.config.zotero.apiBase);
         if (mirror) console.error(`Sync now: ${mirror}`);
-        await options.refreshNow();
+        await options.refreshNow("button");
         return void res.writeHead(303, { location: `/admin?synced=${mirror ? "mirror_failed" : "1"}` }).end();
       }
       if (url.pathname === "/admin/intake/uploads/file") {
@@ -158,9 +162,10 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         // Filed: the sync that shows them filed starts now, in the background, as the dashboard's button does.
         if (sync && options.refreshNow) {
           const refreshNow = options.refreshNow;
-          void refreshMirror(s.config.zotero.apiBase).then(() => refreshNow()).catch((error) => console.error(`Sync after filing: ${(error as Error).message}`));
+          void refreshMirror(s.config.zotero.apiBase).then(() => refreshNow("filing")).catch((error) => console.error(`Sync after filing: ${(error as Error).message}`));
         }
-        return void res.writeHead(303, { location: `/admin/intake?done=${remember({ [section]: message })}#${section}` }).end();
+        const back = section === "uploads" ? "/admin/upload" : "/admin/intake";
+        return void res.writeHead(303, { location: `${back}?done=${remember({ [section]: message })}${section === "calibre" ? "#calibre" : ""}` }).end();
       }
       const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes$/);
       if (save) {
@@ -199,7 +204,7 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         }));
       }
       const email = "email" in who ? who.email : who.via === "lan" ? "lan" : undefined;
-      const mcp = createServer(s, () => email, options.refreshNow);
+      const mcp = createServer(s, () => email, options.refreshNow ? () => options.refreshNow!("mcp") : undefined);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on("close", () => {
         void transport.close();
@@ -364,6 +369,15 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   if (path === "/admin") return { html: await adminDashboard(s, c, url.searchParams.get("synced")) };
   if (path === "/admin/papers") return { html: adminPapers(s, c, url.searchParams) };
   if (path === "/admin/intake") return { html: await adminIntake(s, c, recall(url.searchParams.get("done"))), csp: INTAKE_CSP };
+  if (path === "/admin/upload") return { html: adminUpload(s, c, recall(url.searchParams.get("done"))), csp: INTAKE_CSP };
+  if (path === "/admin/journals") return { html: adminJournals(s, c, url.searchParams) };
+  if (path === "/admin/collections") return { html: adminCollections(s, c) };
+  if (path === "/admin/citekeys") return { html: adminCitekeys(s, c) };
+  if (path === "/admin/health") return { html: adminHealth(s, c) };
+  if (path === "/admin/quotes") return { html: adminQuotes(s, c, url.searchParams) };
+  if (path === "/admin/changes") return { html: adminChanges(s, c, url.searchParams) };
+  if (path === "/admin/sync") return { html: adminSyncLog(s, c, url.searchParams) };
+  if (path === "/admin/about") return { html: await adminAbout(s, c, health(s).deployed) };
   const paper = path.match(/^\/admin\/papers\/([^/]+)(?:\/(read|pages))?$/);
   if (!paper) return null;
   const [, id, view] = paper;

@@ -96,6 +96,14 @@ ${s.config.uploadDir ? `<div class="dropzone" id="dropzone"><label>Upload PDFs i
 ${groups}</form></section>`;
 }
 
+/** The intake page's line about the upload-paper folder: its counts, with a link to the Upload tab that files them. */
+export function uploadSummary(s: Stores): string {
+  const w = uploadWorklist(s, { limit: 1 });
+  const waiting = (w.counts.confirm ?? 0) + (w.counts.prepared ?? 0) + (w.counts.stalled ?? 0) + (w.counts.add ?? 0) + (w.counts.attach ?? 0) + (w.counts.match ?? 0);
+  return `<section><h2 id="uploads">From upload-paper <span class="count">${num(w.total)}</span></h2>
+<p>${w.error ? `Not scanned: ${esc(w.error)}. ` : ""}${waiting ? `${num(waiting)} waiting to be looked up or filed` : "Nothing waiting"}${w.counts.filed ? `; ${num(w.counts.filed)} filed, to clear from the folder` : ""}. <a href="/admin/upload">Upload and file them</a>.</p></section>`;
+}
+
 export function calibreSection(s: Stores, done: string | null = null): string {
   const w = calibreWorklist(s, { limit: 5000 });
   const head = `<h2 id="calibre">From Calibre ${w.total ? `<span class="count">${num(w.total)}</span>` : ""}</h2>
@@ -143,7 +151,7 @@ if(t.dataset.all){document.querySelectorAll('input[data-group="'+t.dataset.all+'
 if((t.type==="radio"||t.type==="text")&&t.name.indexOf("doi:")===0){var r=t.closest("tr");var b=r&&r.querySelector("input[data-group]");if(b)b.checked=true;}});
 (function(){var z=document.getElementById("dropzone");if(!z)return;var input=document.getElementById("upload-pdf"),go=document.getElementById("upload-go"),status=document.getElementById("upload-status");
 function send(files){files=Array.prototype.slice.call(files||[]);if(!files.length){status.textContent="Choose or drop PDFs first.";return;}go.disabled=true;var token=null,i=0;
-function next(){if(i>=files.length){location.href="/admin/intake?done="+encodeURIComponent(token||"")+"#uploads";return;}var f=files[i++];
+function next(){if(i>=files.length){location.href="/admin/upload?done="+encodeURIComponent(token||"");return;}var f=files[i++];
 status.textContent="Uploading "+f.name+" ("+i+" of "+files.length+")…";
 fetch("/admin/intake/uploads/file?name="+encodeURIComponent(f.name)+(token?"&then="+encodeURIComponent(token):""),{method:"POST",headers:{"content-type":"application/pdf"},body:f})
 .then(function(r){return r.json();}).then(function(j){token=j.token||token;next();}).catch(function(e){status.textContent="Stopped at "+f.name+": "+e.message;go.disabled=false;});}

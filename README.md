@@ -67,8 +67,8 @@ requires one.
 
 | | Where | What |
 |---|---|---|
-| Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Dashboard, every paper with its PDFs' state, the intake worklist |
-| Reading | `/admin/papers`, `/admin/papers/<key>`, `/admin/papers/<pdf>/read` (same access) | The papers list (search; filter by collection, year, and venue), a paper's page with links to Zotero's reader, and the shared Reader over a PDF's text |
+| Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Tabs: Dashboard, Papers, Journals, Collections, Upload, Intake, Library health (PDFs not indexed, file-position labels, missing metadata, duplicates), Quotes, Citekeys, Changes, Sync log, About (settings and the services papers-mcp uses) |
+| Reading | `/admin/papers`, `/admin/papers/<key>`, `/admin/papers/<pdf>/read` (same access) | The papers list (search; filter by collection, year, and journal; sort by citekey, title, year, journal, or date added; group by journal), a paper's page with links to Zotero's reader, and the shared Reader over a PDF's text |
 | Public | port 8001, when `PAPERS_PUBLIC=catalogue` | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
 
 See [docs/public-site.md](docs/public-site.md) for what's public and how to turn it on.
