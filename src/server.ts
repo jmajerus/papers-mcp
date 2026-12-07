@@ -4,6 +4,7 @@ import path from "node:path";
 import type { JWTVerifyGetKey } from "jose";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { anchorChanges, deleteAnchor, itemsFeed, storeAnchor, verifyPassage, type ApiAnswer } from "./anchors.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
 import { renderPublic } from "./public/site.js";
@@ -20,6 +21,8 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   GET /health                 version, counts, errors, and what the last deploy installed
  *   GET /api/holdings/papers    LAN only: holdings-mcp's feed of papers with text, with an ETag
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
+ *   POST /api/verify, POST /api/anchors, DELETE /api/anchors/<quote_id>, GET /api/anchors/changes?since=N,
+ *   GET /api/papers/items       LAN only: quote-mcp's checks and anchors, and its list of papers with text (src/anchors.ts)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
  *   GET /admin/papers/<key>[/read|/pages]
@@ -62,6 +65,17 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
           const feed = papersFeed(s);
           if (req.headers["if-none-match"] === feed.etag) return void res.writeHead(304, { etag: feed.etag }).end();
           return void res.writeHead(200, { "content-type": "application/json", etag: feed.etag }).end(req.method === "HEAD" ? undefined : feed.body);
+        }
+        if (url.pathname === "/api/papers/items") {
+          if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { ...json, allow: "GET, HEAD" }).end();
+          const feed = itemsFeed(s);
+          if (req.headers["if-none-match"] === feed.etag) return void res.writeHead(304, { etag: feed.etag }).end();
+          return void res.writeHead(200, { "content-type": "application/json", etag: feed.etag }).end(req.method === "HEAD" ? undefined : feed.body);
+        }
+        const answer = await quoteApi(s, req, url);
+        if (answer) {
+          if (answer.status === 204) return void res.writeHead(204).end();
+          return void res.writeHead(answer.status, json).end(JSON.stringify(answer.body));
         }
         if (url.pathname === "/api/refresh") {
           if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST to refresh." }));
@@ -127,6 +141,53 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
     resolve(server);
   }));
 }
+
+const MAX_BODY = 64 * 1024;
+
+/** A JSON request body, or undefined when it is too large or not JSON. */
+async function readJson(req: http.IncomingMessage): Promise<unknown> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) return undefined;
+    chunks.push(chunk as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** quote-mcp's routes (src/anchors.ts); null when the path is none of them. */
+async function quoteApi(s: Stores, req: http.IncomingMessage, url: URL): Promise<ApiAnswer | null> {
+  const method = (allowed: string): ApiAnswer => ({ status: 405, body: { error: `Use ${allowed}.` } });
+  const body = async () => (await readJson(req)) ?? { __bad: true };
+  const badBody = { status: 400, body: { error: "Send a JSON body of at most 64 KiB." } };
+  if (url.pathname === "/api/verify") {
+    if (req.method !== "POST") return method("POST");
+    const b = await body();
+    return isBad(b) ? badBody : verifyPassage(s, b);
+  }
+  if (url.pathname === "/api/anchors") {
+    if (req.method !== "POST") return method("POST");
+    const b = await body();
+    return isBad(b) ? badBody : storeAnchor(s, b);
+  }
+  if (url.pathname === "/api/anchors/changes") {
+    if (req.method !== "GET") return method("GET");
+    return anchorChanges(s, url.searchParams.get("since"));
+  }
+  const one = url.pathname.match(/^\/api\/anchors\/(\d+)$/);
+  if (one) {
+    if (req.method !== "DELETE") return method("DELETE");
+    return deleteAnchor(s, Number(one[1]));
+  }
+  return null;
+}
+
+const isBad = (b: unknown) => typeof b === "object" && b !== null && "__bad" in b;
 
 /** Whether a request came from this server's own pages, by Sec-Fetch-Site, else by Origin against Host. */
 function sameOrigin(req: http.IncomingMessage): boolean {

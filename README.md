@@ -103,9 +103,12 @@ npm run deploy                  # build, test, install a release, health-check, 
 ```
 
 On the server, log in as `authoring` and run `papers-mcp status`, `papers-mcp index`,
-`papers-mcp reindex`, or `papers-mcp publish`. A nightly timer backs up `data.db` (the pinned labels and the intake queue; everything else rebuilds).
+`papers-mcp reindex`, or `papers-mcp publish`. A nightly timer backs up `data.db` (the pinned labels, the intake queue, and quote-mcp's anchors; everything else rebuilds).
 On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with text (with an ETag), and
-`POST /api/refresh` syncs and indexes now. `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
+`POST /api/refresh` syncs and indexes now. For quote-mcp, on the LAN too, `POST /api/verify` checks a quote's words
+against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep where a quote is,
+`GET /api/anchors/changes?since=N` numbers every move, and `GET /api/papers/items` lists the papers with text
+(src/anchors.ts). `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.
 
 ## License
