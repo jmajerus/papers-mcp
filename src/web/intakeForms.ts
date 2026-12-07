@@ -56,8 +56,10 @@ function filingOff(s: Stores): string {
 export function uploadSection(s: Stores, done: string | null = null): string {
   const w = uploadWorklist(s, { limit: 5000 });
   const head = `<h2 id="uploads">From upload-paper ${w.total ? `<span class="count">${num(w.total)}</span>` : ""}</h2>
-<p class="sub">Folder <code>${esc(w.folder)}</code>, scanned ${esc(ago(w.scanned_at))}. The folder is read-only here: clearing a filed PDF from it is yours.</p>${notice(done)}
-<form method="post" action="/admin/intake/uploads" class="filters"><button name="do" value="scan">Scan folder now</button></form>`;
+<p class="sub">Folder <code>${esc(w.folder)}</code>, scanned ${esc(ago(w.scanned_at))}. Files are only ever added here: clearing a filed PDF from the folder is yours.</p>${notice(done)}
+<form method="post" action="/admin/intake/uploads" class="filters"><button name="do" value="scan">Scan folder now</button></form>
+${s.config.uploadDir ? `<div class="dropzone" id="dropzone"><label>Upload PDFs into the folder: <input type="file" id="upload-pdf" accept="application/pdf,.pdf" multiple></label>
+<button type="button" id="upload-go">Upload</button> <span class="note" id="upload-status">or drop PDFs here.</span></div>` : ""}`;
   // Unreadable folder: the rows are from the last scan and can't be served, so none is offered for filing.
   if (!w.total || w.error) {
     return `<section>${head}<p class="empty">${w.error ? `Not scanned: ${esc(w.error)}` : s.config.uploadDir ? "No PDFs in the folder." : "The folder is off (PAPERS_UPLOAD_DIR)."}</p></section>`;
@@ -122,12 +124,25 @@ details.group summary { cursor: pointer; padding: 4px 0; }
 .choices label { display: block; padding: 2px 0; }
 .notice { background: var(--ok-bg); border-radius: 6px; padding: 8px 12px; }
 .bad-text { color: var(--danger); }
-.sub code { font-size: 0.85rem; }`;
+.sub code { font-size: 0.85rem; }
+.dropzone { border: 2px dashed var(--border); border-radius: 8px; padding: 12px 14px; margin: 8px 0 14px; }
+.dropzone.over { border-color: var(--accent); background: var(--chip); }`;
 
 /** "Select all" for each group's header checkbox, and a pick among candidates ticks the row. */
 export const INTAKE_SCRIPT = `document.addEventListener("change",function(e){var t=e.target;if(!(t instanceof HTMLInputElement))return;
 if(t.dataset.all){document.querySelectorAll('input[data-group="'+t.dataset.all+'"]').forEach(function(b){b.checked=t.checked});return;}
-if((t.type==="radio"||t.type==="text")&&t.name.indexOf("doi:")===0){var r=t.closest("tr");var b=r&&r.querySelector("input[data-group]");if(b)b.checked=true;}});`;
+if((t.type==="radio"||t.type==="text")&&t.name.indexOf("doi:")===0){var r=t.closest("tr");var b=r&&r.querySelector("input[data-group]");if(b)b.checked=true;}});
+(function(){var z=document.getElementById("dropzone");if(!z)return;var input=document.getElementById("upload-pdf"),go=document.getElementById("upload-go"),status=document.getElementById("upload-status");
+function send(files){files=Array.prototype.slice.call(files||[]);if(!files.length){status.textContent="Choose or drop PDFs first.";return;}go.disabled=true;var token=null,i=0;
+function next(){if(i>=files.length){location.href="/admin/intake?done="+encodeURIComponent(token||"")+"#uploads";return;}var f=files[i++];
+status.textContent="Uploading "+f.name+" ("+i+" of "+files.length+")…";
+fetch("/admin/intake/uploads/file?name="+encodeURIComponent(f.name)+(token?"&then="+encodeURIComponent(token):""),{method:"POST",headers:{"content-type":"application/pdf"},body:f})
+.then(function(r){return r.json();}).then(function(j){token=j.token||token;next();}).catch(function(e){status.textContent="Stopped at "+f.name+": "+e.message;go.disabled=false;});}
+next();}
+go.addEventListener("click",function(){send(input.files);});
+z.addEventListener("dragover",function(e){e.preventDefault();z.classList.add("over");});
+z.addEventListener("dragleave",function(){z.classList.remove("over");});
+z.addEventListener("drop",function(e){e.preventDefault();z.classList.remove("over");send(e.dataTransfer.files);});})();`;
 export const INTAKE_CSP_SCRIPT = scriptHash(INTAKE_SCRIPT);
 
 /** What the person picked for one row: a typed DOI wins over a picked candidate. */

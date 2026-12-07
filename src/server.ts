@@ -6,7 +6,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { filedFeed } from "./calibre.js";
-import { uploadFile } from "./uploads.js";
+import { saveUpload, uploadFile } from "./uploads.js";
 import { anchorChanges, deleteAnchor, itemsFeed, storeAnchor, verifyPassage, type ApiAnswer } from "./anchors.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
@@ -33,6 +33,7 @@ import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
  *   GET /api/papers/filed       LAN only: corpus-mcp's list of Calibre records filed and indexed here, or returned (src/calibre.ts)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
+ *   POST /admin/intake/uploads/file?name=  the intake page's upload: a PDF's bytes into the upload-paper folder
  *   POST /admin/intake/(uploads|calibre)  the intake page's forms: look up, file through zotero-mcp, skip or return
  *                               (src/web/intakeForms.ts); back to the page with what was done
  *   GET /admin/papers/<key>[/read|/pages]
@@ -118,6 +119,24 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         if (mirror) console.error(`Sync now: ${mirror}`);
         await options.refreshNow();
         return void res.writeHead(303, { location: `/admin?synced=${mirror ? "mirror_failed" : "1"}` }).end();
+      }
+      if (url.pathname === "/admin/intake/uploads/file") {
+        if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST a PDF." }));
+        // Only from the intake page's own script, as the PDF's bytes.
+        if (!sameOrigin(req)) return void res.writeHead(403, json).end(JSON.stringify({ error: "Upload from the intake page." }));
+        if (!/^application\/(pdf|octet-stream)\b/.test(String(req.headers["content-type"] ?? ""))) return void res.writeHead(415, json).end(JSON.stringify({ error: "Send the PDF's bytes." }));
+        let ok = false;
+        let message: string;
+        try {
+          message = (await saveUpload(s, url.searchParams.get("name") ?? "upload.pdf", req)).message;
+          ok = true;
+        } catch (error) {
+          message = error instanceof ToolError ? error.message : `Not saved: ${(error as Error).message}`;
+          if (!(error instanceof ToolError)) console.error(`Upload: ${(error as Error).message}`);
+        }
+        // One notice for a batch: each file's message joins the one the page's script passes back.
+        const token = remember({ uploads: message }, url.searchParams.get("then"));
+        return void res.writeHead(ok ? 200 : 422, json).end(JSON.stringify({ ok, message, token }));
       }
       const form = url.pathname.match(/^\/admin\/intake\/(uploads|calibre)$/);
       if (form) {
@@ -224,16 +243,22 @@ async function readForm(req: http.IncomingMessage): Promise<URLSearchParams | nu
  * shows only messages this server wrote.
  */
 const notices = new Map<string, { at: number; done: { uploads?: string; calibre?: string } }>();
-function remember(done: { uploads?: string; calibre?: string }): string {
+function remember(done: { uploads?: string; calibre?: string }, then: string | null = null): string {
   const cutoff = Date.now() - 600_000;
   for (const [k, v] of notices) if (v.at < cutoff) notices.delete(k);
+  const earlier = then ? notices.get(then) : undefined;
+  if (earlier && then) {
+    earlier.done = { ...earlier.done, ...(done.uploads ? { uploads: [earlier.done.uploads, done.uploads].filter(Boolean).join(" ") } : {}), ...(done.calibre ? { calibre: done.calibre } : {}) };
+    earlier.at = Date.now();
+    return then;
+  }
   const token = randomBytes(9).toString("base64url");
   notices.set(token, { at: Date.now(), done });
   return token;
 }
 const recall = (token: string | null) => (token ? notices.get(token)?.done ?? {} : {});
 
-const INTAKE_CSP = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src ${INTAKE_CSP_SCRIPT}; form-action 'self'; frame-ancestors 'none'`;
+const INTAKE_CSP = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src ${INTAKE_CSP_SCRIPT}; connect-src 'self'; form-action 'self'; frame-ancestors 'none'`;
 
 async function readJson(req: http.IncomingMessage): Promise<unknown> {
   let size = 0;

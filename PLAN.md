@@ -126,9 +126,11 @@ PDF attached, the paper indexed.
    A file in `upload-paper` is a paper by the owner's say-so, so nothing
    guesses paper or book; it is still matched. Its DOI or arXiv id is read from
    its first pages and accepted when the record's title is printed there;
-   otherwise a person confirms. papers-mcp mounts the folder read-only
-   (`/mnt/upload-paper` in CT 129), knows a file is filed when an indexed
-   Zotero PDF has its SHA-256, and leaves clearing the folder to the owner.
+   otherwise a person confirms. papers-mcp mounts the folder
+   (`/mnt/upload-paper` in CT 129; read-write since 2026-12-07, so the
+   intake page can upload into it), only ever adds files, knows a file is
+   filed when an indexed Zotero PDF has its SHA-256, and leaves clearing the
+   folder to the owner.
 
 An admin intake page shows the queue from all four routes, each with its
 match, its PDF source, and Approve / Skip. Decided 2026-12-07: for the

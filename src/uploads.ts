@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import type { Readable } from "node:stream";
 import { type DB, getMeta, now, setMeta } from "./db.js";
 import { sha256 } from "./indexer.js";
 import { libraryMatch } from "./intake.js";
@@ -12,8 +14,9 @@ import { type Call as ZoteroCall, filingOf, preparedCalls } from "./zoteroMcp.js
  * The upload-paper folder (PLAN.md, Intake, route 4): PDFs the owner put there are papers by the owner's say-so,
  * so nothing guesses paper or book. Each refresh scans what's new (by path, size, and time), reading the PDF's
  * DOI or arXiv id from its first pages; file_uploads looks each up and prepares the zotero-mcp calls for the owner
- * to approve, as the Calibre migration does. The folder is mounted read-only: a file is filed when an indexed
- * Zotero PDF has its SHA-256, and clearing the folder stays the owner's.
+ * to approve, as the Calibre migration does. papers-mcp only adds files to the folder (the intake page's upload,
+ * saveUpload) and never moves or deletes one: a file is filed when an indexed Zotero PDF has its SHA-256, and
+ * clearing the folder stays the owner's.
  *
  * zotero-mcp downloads a file from GET /api/uploads/<sha256>.pdf on the LAN, named in ZOTERO_ATTACH_ALLOWED_HOSTS.
  */
@@ -74,7 +77,7 @@ function walk(root: string, out: string[] = [], depth = 0): string[] {
 const MAX_BYTES = 200 * 1024 * 1024;
 
 /** Scans the folder: new or changed PDFs are read, gone ones dropped. Returns how many were read, or why it couldn't scan. */
-export async function scanUploads(s: Stores, log: (text: string) => void = () => {}): Promise<{ scanned: number; error?: string }> {
+export async function scanUploads(s: Stores, log: (text: string) => void = () => {}, fresh: string[] = []): Promise<{ scanned: number; error?: string }> {
   const root = s.config.uploadDir;
   if (!root) {
     // Turned off: what an earlier scan listed goes, since none of it can be served now.
@@ -103,7 +106,8 @@ export async function scanUploads(s: Stores, log: (text: string) => void = () =>
     const before = known.get(path);
     if (before && before.size === st.size && before.mtime === Math.floor(st.mtimeMs)) continue;
     // A file still being copied in changes size between scans; it's read once it has settled.
-    if (Date.now() - st.mtimeMs < 60_000) continue;
+    // A file uploaded through the intake page (fresh) is whole already.
+    if (Date.now() - st.mtimeMs < 60_000 && !fresh.includes(path)) continue;
     const row: Omit<UploadRow, "scanned_at"> = { path, size: st.size, mtime: Math.floor(st.mtimeMs), sha256: "", page_count: null, title: null, dois: "[]", arxiv: "[]", first_page: null, error: null };
     try {
       if (st.size > MAX_BYTES) throw new Error(`larger than ${MAX_BYTES / 1024 / 1024} MB`);
@@ -130,6 +134,59 @@ export async function scanUploads(s: Stores, log: (text: string) => void = () =>
   for (const path of known.keys()) if (!seen.has(path)) s.db.prepare("DELETE FROM upload_files WHERE path = ?").run(path);
   setMeta(s.db, "uploads_scanned_at", now());
   return { scanned };
+}
+
+/** A browser's file name made safe for the folder: no path, no leading dot or # (the scan skips those), ".pdf". */
+export function uploadName(name: string): string {
+  const base = basename(name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f/]/g, "").replace(/^[.#\s]+/, "").trim();
+  const stem = base.replace(/\.pdf$/i, "").slice(0, 150).trim() || "upload";
+  return `${stem}.pdf`;
+}
+
+/**
+ * The intake page's upload: a PDF from the browser, saved into the upload-paper folder and scanned at once. It is
+ * written to a hidden part file first and renamed into place once whole and checked, so the scan never sees half
+ * a file. The same file already in the folder isn't saved twice; a name already taken gets " (2)".
+ */
+export async function saveUpload(s: Stores, name: string, body: Readable): Promise<{ path: string | null; message: string }> {
+  const root = s.config.uploadDir;
+  if (!root) throw new ToolError("The upload-paper folder is off (PAPERS_UPLOAD_DIR).");
+  if (!existsSync(root)) throw new ToolError(`${root} isn't mounted.`);
+  const file = uploadName(name);
+  const part = join(root, `.upload-${randomBytes(6).toString("hex")}.part`);
+  const hash = createHash("sha256");
+  let size = 0;
+  let head = Buffer.alloc(0);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const out = createWriteStream(part, { flags: "wx" });
+      out.on("error", reject);
+      out.on("finish", resolve);
+      body.on("error", reject);
+      body.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_BYTES) { body.destroy(); out.destroy(); reject(new ToolError(`${file} is larger than ${MAX_BYTES / 1024 / 1024} MB.`)); return; }
+        if (head.length < 5) head = Buffer.concat([head, chunk.subarray(0, 5)]);
+        hash.update(chunk);
+        if (!out.write(chunk)) { body.pause(); out.once("drain", () => body.resume()); }
+      });
+      body.on("end", () => out.end());
+    });
+    if (!head.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new ToolError(`${file} isn't a PDF.`);
+    const sha = hash.digest("hex");
+    const same = s.db.prepare("SELECT path FROM upload_files WHERE sha256 = ?").pluck().get(sha) as string | undefined;
+    if (same) { rmSync(part, { force: true }); return { path: same, message: `${file} is in the folder already, as ${same}.` }; }
+    const held = holder(s.db, sha);
+    if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ?? held.key} (${held.title}).` }; }
+    let target = file;
+    for (let n = 2; existsSync(join(root, target)); n++) target = file.replace(/\.pdf$/, ` (${n}).pdf`);
+    renameSync(part, join(root, target));
+    await scanUploads(s, () => {}, [target]);
+    return { path: target, message: `Uploaded ${target}.` };
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
 }
 
 export const uploadUrl = (s: Stores, sha: string) => `${s.config.selfUrl}/api/uploads/${sha}.pdf`;

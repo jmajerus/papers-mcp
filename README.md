@@ -116,7 +116,7 @@ against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep w
 (src/anchors.ts). For the Calibre migration, each refresh copies corpus-mcp's list of Calibre records that look like
 papers (`PAPERS_CORPUS_URL`), the `calibre_worklist` and `file_calibre_papers` tools prepare batches of zotero-mcp calls
 for the owner to approve, and `GET /api/papers/filed` tells corpus-mcp which records are filed here (src/calibre.ts). PDFs put in the
-`upload-paper` folder (`PAPERS_UPLOAD_DIR`, mounted read-only) are papers by the owner's say-so: each refresh reads new
+`upload-paper` folder (`PAPERS_UPLOAD_DIR`; put there on the NAS or uploaded from the intake page) are papers by the owner's say-so: each refresh reads new
 ones for their DOI or arXiv id, `upload_worklist` and `file_uploads` prepare batches the same way, and zotero-mcp
 downloads each file from `GET /api/uploads/<sha256>.pdf` (src/uploads.ts). `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.

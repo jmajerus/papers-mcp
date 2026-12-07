@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
  *   PAPERS_WEBDAV_USERNAME    papers (the read-only login)
  *   PAPERS_WEBDAV_PASSWORD
  *   PAPERS_HOLDINGS_URL       holdings-mcp, for CSL JSON (http://holdings-mcp.localdomain:8000)
- *   PAPERS_UPLOAD_DIR         the upload-paper folder, read-only (/mnt/upload-paper; off)
+ *   PAPERS_UPLOAD_DIR         the upload-paper folder (/mnt/upload-paper; off); the intake page uploads into it
  *   PAPERS_SELF_URL           this server on the LAN, for zotero-mcp to download uploads from (http://papers-mcp.localdomain:8000)
  *   PAPERS_CORPUS_URL         corpus-mcp, for the Calibre migration's candidates (http://corpus-mcp.localdomain:8000; off)
  *   PAPERS_QUOTE_MCP_URL      quote-mcp, for the Reader's quotes (http://quote-mcp.localdomain:8000; off turns them off)
@@ -57,7 +57,7 @@ export interface Config {
   zotero: { apiBase: string; library: string; apiKey?: string };
   webdav: { url: string; username: string; password: string } | null;
   holdingsUrl: string | null;
-  /** The upload-paper folder, mounted read-only; null when off. */
+  /** The upload-paper folder; null when off. papers-mcp only adds files to it, from the intake page. */
   uploadDir: string | null;
   /** This server's own LAN address, which zotero-mcp downloads uploaded PDFs from. */
   selfUrl: string;

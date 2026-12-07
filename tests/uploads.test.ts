@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import type http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { intakePage, intakeWorklist } from "../src/intake.js";
 import type { Stores } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { serveHttp } from "../src/server.js";
-import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadWorklist } from "../src/uploads.js";
+import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadName, uploadWorklist } from "../src/uploads.js";
 import { uploadAction } from "../src/web/intakeForms.js";
 import { type ZoteroCaller, setZoteroConnector } from "../src/zoteroMcp.js";
 import { makePdf, prose } from "./fixtures.js";
@@ -280,5 +280,44 @@ describe("filing from the intake page", () => {
     expect(page.headers.get("content-security-policy")).toContain("script-src 'sha256-");
     expect(await page.text()).toContain("Skipped 1 file.");
     expect(await (await fetch(`${base}/admin/intake?done=forged`)).text()).not.toContain('<p class="notice">');
+  });
+});
+
+describe("uploading from the browser", () => {
+  it("makes a browser's file name safe for the folder", () => {
+    expect(uploadName("C:\\Users\\me\\Taylor — Negative Liberty.PDF")).toBe("Taylor — Negative Liberty.pdf");
+    expect(uploadName("../../etc/passwd")).toBe("passwd.pdf");
+    expect(uploadName(".hidden.pdf")).toBe("hidden.pdf");
+    expect(uploadName("#draft")).toBe("draft.pdf");
+    expect(uploadName("")).toBe("upload.pdf");
+  });
+
+  it("saves a PDF into the folder and lists it at once; not twice, and nothing that isn't a PDF", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    vi.unstubAllGlobals();
+    const pdf = makePdf([["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(19)]]);
+    const post = (name: string, body: Uint8Array | string, then?: string, site = "same-origin") =>
+      fetch(`${base}/admin/intake/uploads/file?name=${encodeURIComponent(name)}${then ? `&then=${then}` : ""}`, { method: "POST", body: typeof body === "string" ? body : Buffer.from(body), headers: { "content-type": "application/pdf", "sec-fetch-site": site } });
+
+    expect((await post("x.pdf", pdf, undefined, "cross-site")).status).toBe(403);
+    const first = await post("Mobility.pdf", pdf);
+    const a = (await first.json()) as { ok: boolean; message: string; token: string };
+    expect(a).toMatchObject({ ok: true, message: "Uploaded Mobility.pdf." });
+    expect(uploadWorklist(s).files.map((f) => [f.path, f.state])).toEqual([["Mobility.pdf", "add"]]);
+
+    const again = (await (await post("copy.pdf", pdf, a.token)).json()) as { message: string; token: string };
+    expect(again).toMatchObject({ message: "copy.pdf is in the folder already, as Mobility.pdf.", token: a.token });
+    const bad = await post("notes.pdf", "just text", a.token);
+    expect(bad.status).toBe(422);
+    expect(readdirSync(dir)).toEqual(["Mobility.pdf"]);
+
+    const other = makePdf([["Another Paper Entirely", prose(20)]]);
+    expect(((await (await post("Mobility.pdf", other)).json()) as { message: string }).message).toBe("Uploaded Mobility (2).pdf.");
+    expect(existsSync(join(dir, "Mobility (2).pdf"))).toBe(true);
+
+    const page = await (await fetch(`${base}/admin/intake?done=${a.token}`)).text();
+    expect(page).toContain("Uploaded Mobility.pdf. copy.pdf is in the folder already, as Mobility.pdf. notes.pdf isn&#39;t a PDF.");
   });
 });
