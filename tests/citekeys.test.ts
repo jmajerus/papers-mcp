@@ -32,6 +32,8 @@ describe("minting", () => {
     expect(cslName("UNESCO")).toEqual({ literal: "UNESCO" });
     expect(cslName("World Health Organization", "Crossref")).toEqual({ literal: "World Health Organization" });
     expect(citekeyFor(s, meta("Global Report on Health", ["World Health Organization"], 2020))?.key).toBe("who2020global");
+    // A trailing credential isn't the author (@jmajerus/citekey 1.1.0).
+    expect(citekeyFor(s, meta("Overcoming Loss", ["Maureen Duffy Ph.D."], 2013, "OpenAlex"))?.key).toBe("duffy2013overcoming");
   });
 
   it("makes author-year-word keys, suffixed past the library's and those promised to filings", () => {
