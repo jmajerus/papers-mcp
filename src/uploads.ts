@@ -246,7 +246,8 @@ export function uploadState(s: Stores, u: UploadRow): { state: UploadState; item
   if (held) return { state: "filed", item: held };
   const row = intakeRow(s, u.sha256);
   if (row?.status === "skipped") return { state: "skipped" };
-  if (row?.status === "prepared") return { state: "prepared" };
+  // Being sent shows as prepared: File again resumes it if its send stopped, and is refused while one runs.
+  if (row?.status === "prepared" || row?.status === "sending") return { state: "prepared" };
   if (row?.status === "sent") return { state: "sent" };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm" };
   const id = uploadIdentifier(u);
@@ -331,6 +332,12 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     const st = uploadState(s, u);
     if (st.state === "unreadable") { results.push({ ...base, action: "unreadable", note: u.error }); continue; }
     if (st.state === "filed") { results.push({ ...base, action: "filed", paper: st.item!.key, note: "This very file is already a Zotero PDF, indexed here." }); continue; }
+    // Sent: its calls were made. It shows as filed once a refresh indexes its PDF; nothing is prepared again.
+    if (st.state === "sent") {
+      const row = intakeRow(s, u.sha256);
+      results.push({ ...base, action: "sent", ...(row?.item_key ? { paper: row.item_key } : {}), note: "Sent to Zotero already: it shows as filed once a refresh indexes its PDF." });
+      continue;
+    }
     // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
     if (st.state === "prepared" && !args.doi) {
       const row = intakeRow(s, u.sha256);

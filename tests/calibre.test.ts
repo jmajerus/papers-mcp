@@ -156,6 +156,10 @@ describe("a batch", () => {
     expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update"]);
     expect(calls[2].args).toEqual({ item_keys: ["NEWKEY02"], set_keys: { "Calibre UUID": "u-new" } });
     expect(calibreWorklist(s, { state: "sent" }).records.map((r) => r.calibre_uuid)).toEqual(["u-new"]);
+    // Sent is final until the refresh shows it filed: nothing is prepared again.
+    const again = await fileCalibrePapers(s, { calibre: ["u-new"] });
+    expect(again.records[0].action).toBe("sent");
+    expect(again.batch).toEqual([]);
     expect((await calibreAction(s, new URLSearchParams([["do", "return"], ["record", "u-wrong"], ["record", "u-late"]]))).message).toBe("Returned 2 records to corpus-mcp as books.");
     expect(calibreWorklist(s).returned).toBe(2);
   });

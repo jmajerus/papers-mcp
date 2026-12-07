@@ -178,7 +178,7 @@ export function stateOf(s: Stores, c: Candidate): { state: CalibreState; item?: 
   if (row?.status === "returned") return { state: "returned", row };
   const found = zoteroItem(s, c);
   if (found && indexed(s, found.key).length) return { state: "filed", item: found, row };
-  if (row?.status === "prepared") return { state: "prepared", item: found, row };
+  if (row?.status === "prepared" || row?.status === "sending") return { state: "prepared", item: found, row };
   if (row?.status === "sent") return { state: "sent", item: found, row };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm", item: found, row };
   if (found) return { state: storedPdfs(s, found.key).length ? "filed" : "attach", item: found, row };
@@ -225,6 +225,11 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
     const now_ = stateOf(s, c);
     if (now_.state === "filed") {
       results.push({ ...base, action: "filed", paper: now_.item!.key, note: "Already in Zotero with a PDF: nothing to file. corpus-mcp retires the Calibre copy once it's indexed here." });
+      continue;
+    }
+    // Sent: its calls were made. It shows as filed once a refresh indexes its PDF; nothing is prepared again.
+    if (now_.state === "sent") {
+      results.push({ ...base, action: "sent", ...(now_.row?.item_key ? { paper: now_.row.item_key } : {}), note: "Sent to Zotero already: it shows as filed once a refresh indexes its PDF." });
       continue;
     }
     // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.

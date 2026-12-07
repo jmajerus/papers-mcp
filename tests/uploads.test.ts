@@ -248,9 +248,43 @@ describe("filing from the intake page", () => {
     expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_attach_file"]);
     expect(calls[2].args).toEqual({ item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` });
     expect(uploadWorklist(s).files[0]).toMatchObject({ state: "sent", filing: { paper: "NEWKEY01", does: "sent" } });
-    // Filing it again does nothing more.
+    // Filing it again does nothing more, from the page or from an agent.
     await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
     expect(calls).toHaveLength(3);
+    const agent = await fileUploads(s, { files: [sha] });
+    expect(agent.files[0].action).toBe("sent");
+    expect(agent.batch).toEqual([]);
+    expect(uploadWorklist(s).files[0].state).toBe("sent");
+  });
+
+  it("makes a filing's calls once when File is pressed twice at the same time", async () => {
+    const sha = put("twice.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(21)]]);
+    await scanUploads(s);
+    await fileUploads(s, { files: [sha] });
+    const calls: string[] = [];
+    setZoteroConnector(async () => ({
+      async call(tool) { calls.push(tool); await new Promise((r) => setTimeout(r, 20)); return tool === "zotero_add_item" ? "Item key: `NEWKEY03`" : "Done."; },
+      async close() {},
+    }));
+    const press = () => uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
+    const [a, b] = await Promise.all([press(), press()]);
+    expect(calls).toEqual(["zotero_add_item", "zotero_attach_file"]);
+    expect([a.message, b.message].join(" ")).toContain("Being filed by another press already.");
+    expect(uploadWorklist(s).files[0].state).toBe("sent");
+  });
+
+  it("lets a filing left mid-send by a stopped server be retried once its claim lapses", async () => {
+    const sha = put("stuck.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(22)]]);
+    await scanUploads(s);
+    await fileUploads(s, { files: [sha] });
+    const calls = fakeZotero();
+    s.data.prepare("UPDATE intake SET status = 'sending', updated_at = ? WHERE ident = ?").run(new Date().toISOString(), `upload:${sha}`);
+    expect(uploadWorklist(s).files[0].state).toBe("prepared");
+    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("Being filed by another press already.");
+    expect(calls).toEqual([]);
+    s.data.prepare("UPDATE intake SET updated_at = ? WHERE ident = ?").run(new Date(Date.now() - 16 * 60_000).toISOString(), `upload:${sha}`);
+    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("Sent 1 filing");
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file"]);
   });
 
   it("files a picked candidate in the same press, ticked or not", async () => {
