@@ -4,6 +4,7 @@ import { basename, join, relative } from "node:path";
 import type { Readable } from "node:stream";
 import { type DB, getMeta, now, setMeta } from "./db.js";
 import { sha256 } from "./indexer.js";
+import { citekeyFor, citekeyForItem } from "./citekeys.js";
 import { libraryMatch } from "./intake.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError } from "./papers.js";
@@ -418,10 +419,11 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     const existing = libraryMatch(s, { doi, arxiv: id?.kind === "arxiv" ? id.arxiv : metadata.arxiv }) ?? undefined;
     if (existing) {
       if (hasPdf(s.db, existing.key)) { results.push({ ...base, action: "in_zotero", paper: existing.key, citekey: existing.citekey }); continue; }
-      const call: Call = { tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } };
-      record(s, u, { status: "prepared", title: metadata.title, item_key: existing.key, doi, detail: [call] }, by);
-      batch.push({ path: u.path, calls: [call] });
-      results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey, zotero_title: existing.title });
+      const cite = citekeyForItem(s, existing);
+      const attach: Call[] = [{ tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } }, ...(cite ? [cite.call] : [])];
+      record(s, u, { status: "prepared", title: metadata.title, item_key: existing.key, doi, detail: attach }, by);
+      batch.push({ path: u.path, calls: attach });
+      results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey ?? cite?.key ?? null, zotero_title: existing.title });
       continue;
     }
     const source = doi ? { source: doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
@@ -429,14 +431,16 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
       { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
       { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256) } },
     ];
+    const cite = citekeyFor(s, metadata);
+    if (cite) calls.push(cite.call);
     record(s, u, { status: "prepared", title: metadata.title, doi, detail: calls }, by);
     batch.push({ path: u.path, calls });
-    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi });
+    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi, ...(cite ? { citekey: cite.key } : {}) });
   }
   return {
     collection, files: results, batch,
     then: batch.length
-      ? "Show the owner the batch; once approved, make each file's calls in order with zotero-mcp, putting the key zotero_add_item returned in place of \"<the key zotero_add_item returned>\". zotero-mcp downloads each file from papers-mcp. A file counts as filed once its PDF is indexed here (the refresh tool does it at once); then the owner can clear it from the folder."
+      ? "Show the owner the batch; once approved, make each file's calls in order with zotero-mcp, putting the key zotero_add_item returned in place of \"<the key zotero_add_item returned>\"; if zotero_add_item says the item was already in the library, skip the calls marked when: \"added\" (they set the citekey papers-mcp minted, and an existing item keeps its own). zotero-mcp downloads each file from papers-mcp. A file counts as filed once its PDF is indexed here (the refresh tool does it at once); then the owner can clear it from the folder."
       : "Nothing to file in this batch.",
   };
 }

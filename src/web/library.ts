@@ -1,3 +1,4 @@
+import { keylessPapers, offRulePapers } from "../citekeys.js";
 import type { Stores } from "../papers.js";
 import { type AdminContext, JOURNAL, badge, page } from "./admin.js";
 import { esc, num } from "./layout.js";
@@ -87,20 +88,46 @@ ${rows.length ? `<div class="scroll"><table><thead><tr><th>Collection</th><th cl
   return page(c, "Collections", "/admin/collections", body);
 }
 
-export function adminCitekeys(s: Stores, c: AdminContext): string {
-  const missing = s.db.prepare(`SELECT i.key, i.title, i.year, i.venue FROM items i WHERE i.trashed = 0 AND (i.citekey IS NULL OR trim(i.citekey) = '')
-    ORDER BY i.title COLLATE NOCASE`).all() as { key: string; title: string; year: number | null; venue: string | null }[];
+export function adminCitekeys(s: Stores, c: AdminContext, done: string | null = null): string {
+  const missing = keylessPapers(s);
   const shared = s.db.prepare(`SELECT i.citekey, i.key, i.title, i.year FROM items i WHERE i.trashed = 0 AND i.citekey IN
     (SELECT citekey FROM items WHERE trashed = 0 AND citekey IS NOT NULL AND trim(citekey) != '' GROUP BY citekey HAVING COUNT(*) > 1)
     ORDER BY i.citekey, i.year`).all() as { citekey: string; key: string; title: string; year: number | null }[];
-  const body = `<h1>Citekeys</h1><p class="sub">Citekeys come from Zotero (Better BibTeX). Fix them there; papers-mcp shows them as the next sync finds them.</p>
+  const writes = Boolean(s.config.zoteroMcpUrl);
+  const body = `<h1>Citekeys</h1><p class="sub">Citekeys come from Zotero (Better BibTeX). A paper added through the Web API (zotero-mcp, the intake page) gets none from Better BibTeX until a desktop Zotero assigns one, so papers-mcp proposes one by the rule corpus-mcp uses for books (author, year, first word of the title) and, when you press the button, writes it to Zotero's citation-key field, which Better BibTeX keeps. Fix other keys in Zotero; papers-mcp shows them as the next sync finds them.</p>${done ? `<p class="notice">${esc(done)}</p>` : ""}
 <h2>Used by more than one paper <span class="count">${num(new Set(shared.map((r) => r.citekey.toLowerCase())).size)}</span></h2>
 ${shared.length ? `<table><thead><tr><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th></tr></thead><tbody>${shared.map((r) =>
     `<tr><td><code>${esc(r.citekey)}</code></td><td>${paperLink(r.key, r.key)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
 <h2>Without a citekey <span class="count">${num(missing.length)}</span></h2>
-${missing.length ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
-    `<tr><td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}`;
+${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" : '<p class="note">Writing from this page is off (PAPERS_ZOTERO_MCP_URL).</p>'}
+<table><thead><tr><th>Write</th><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
+    `<tr><td><input type="checkbox" name="item" value="${esc(r.key)}"${r.proposed && !r.blockers.length ? " checked" : ""} aria-label="Write this key"></td>
+<td><input type="text" name="key:${esc(r.key)}" value="${esc(r.proposed ?? "")}" size="24" aria-label="Citekey" spellcheck="false"${r.options.length > 1 ? ` list="ck-${esc(r.key)}"` : ""}>${r.options.length > 1
+      ? `<datalist id="ck-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}${r.blockers.length
+      ? `<div class="bad-text">${esc(r.blockers.join(", "))}: fix the record in Zotero, or tick it to write this key anyway.</div>` : ""}</td>
+<td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
+${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first, or pick another author&rsquo;s from its list. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}
+${offRuleSection(s, writes)}`;
   return page(c, "Citekeys", "/admin/citekeys", body);
+}
+
+/**
+ * Papers whose key isn't the rule's, often a key from before Better BibTeX that manuscripts cite. Nothing is ticked:
+ * replacing one is a choice. The old key is kept as an alias, so manuscripts keep building until they're updated.
+ */
+function offRuleSection(s: Stores, writes: boolean): string {
+  const rows = offRulePapers(s);
+  const head = `<h2>Keys that don't follow the rule <span class="count">${num(rows.length)}</span></h2>`;
+  if (!rows.length) return `${head}<p class="empty">None.</p>`;
+  return `${head}<details class="group"><summary><strong>Show them</strong> <span class="note">Replacing a key keeps the old one as an alias in the item&rsquo;s Extra (<code>tex.ids</code>), which Better BibTeX exports as BibLaTeX <code>ids</code>: a manuscript citing the old key still builds from a references.bib exported from desktop Zotero, and holdings-mcp resolves it too, until the manuscript is updated.</span></summary>
+<form method="post" action="/admin/citekeys"><input type="hidden" name="do" value="replace">
+<table><thead><tr><th>Replace</th><th>Now</th><th>With</th><th>Paper</th><th>Year</th><th>Title</th></tr></thead><tbody>${rows.map((r) =>
+    `<tr><td><input type="checkbox" name="item" value="${esc(r.key)}" aria-label="Replace this key"><input type="hidden" name="was:${esc(r.key)}" value="${esc(r.citekey)}"></td>
+<td><code>${esc(r.citekey)}</code>${r.aliases.length ? `<div class="note">aliases: ${r.aliases.map((a) => `<code>${esc(a)}</code>`).join(" ")}</div>` : ""}</td>
+<td><input type="text" name="key:${esc(r.key)}" value="${esc(r.options[0])}" size="24" aria-label="New citekey" spellcheck="false"${r.options.length > 1 ? ` list="rk-${esc(r.key)}"` : ""}>${r.options.length > 1
+      ? `<datalist id="rk-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}</td>
+<td>${paperLink(r.key, r.citekey)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>
+${writes ? '<p><button>Replace the ticked keys in Zotero</button> <span class="note">through zotero-mcp: the old key into the aliases first, then the new key.</span></p>' : ""}</form></details>`;
 }
 
 /** A folded group of rows with its count, open when it has any. */

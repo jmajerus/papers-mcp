@@ -117,6 +117,7 @@ describe("the folder", () => {
     expect(out.batch.find((b) => b.path === "mobility.pdf")!.calls).toEqual([
       { tool: "zotero_add_item", arguments: { source: "10.1000/work.7", source_type: "doi", collections: ["Papers MCP/Staging"], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
       { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: `http://papers.test:8000/api/uploads/${shaNew}.pdf` } },
+      { tool: "zotero_update_item", arguments: { item_key: "<the key zotero_add_item returned>", fields: { citation_key: "doe2021occupational" } }, when: "added" },
     ]);
     expect(out.batch.find((b) => b.path === "sub/have.pdf")!.calls).toEqual([
       { tool: "zotero_attach_file", arguments: { item_key: "HAVE0001", url: `http://papers.test:8000/api/uploads/${shaHave}.pdf` } },
@@ -249,12 +250,12 @@ describe("filing from the intake page", () => {
     attachFails = false;
     const third = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
     expect(third.sync).toBe(true);
-    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_attach_file"]);
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_attach_file", "zotero_update_item"]);
     expect(calls[2].args).toEqual({ item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` });
     expect(uploadWorklist(s).files[0]).toMatchObject({ state: "sent", filing: { paper: "NEWKEY01", does: "sent" } });
     // Filing it again does nothing more, from the page or from an agent.
     await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     const agent = await fileUploads(s, { files: [sha] });
     expect(agent.files[0].action).toBe("sent");
     expect(agent.batch).toEqual([]);
@@ -272,7 +273,7 @@ describe("filing from the intake page", () => {
     }));
     const press = () => uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
     const [a, b] = await Promise.all([press(), press()]);
-    expect(calls).toEqual(["zotero_add_item", "zotero_attach_file"]);
+    expect(calls).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_update_item"]);
     expect([a.message, b.message].join(" ")).toContain("Being filed by another press already.");
     expect(uploadWorklist(s).files[0].state).toBe("sent");
   });
@@ -297,7 +298,8 @@ describe("filing from the intake page", () => {
     // The person found no PDF in Zotero: Retry makes the attach again, to the item already added.
     cut = false;
     expect((await press("retry")).message).toContain("Sent 1 filing");
-    expect(calls.slice(2)).toEqual([{ tool: "zotero_attach_file", args: { item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` } }]);
+    expect(calls.slice(2).map((c) => c.tool)).toEqual(["zotero_attach_file", "zotero_update_item"]);
+    expect(calls[3].args).toMatchObject({ item_key: "NEWKEY01" });
     expect(uploadWorklist(s).files[0].state).toBe("sent");
   });
 
@@ -317,6 +319,19 @@ describe("filing from the intake page", () => {
     expect(calls).toEqual([]);
   });
 
+  it("leaves a paper already in Zotero its own citekey", async () => {
+    const sha = put("again.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(24)]]);
+    await scanUploads(s);
+    await fileUploads(s, { files: [sha] });
+    const calls: string[] = [];
+    setZoteroConnector(async () => ({
+      async call(tool) { calls.push(tool); return tool === "zotero_add_item" ? "Already in library: **Occupational Mobility and Meaning**\n\nItem key: `OLDKEY01`" : "Attached."; },
+      async close() {},
+    }));
+    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("Sent 1 filing");
+    expect(calls).toEqual(["zotero_add_item", "zotero_attach_file"]);
+  });
+
   it("files a picked candidate in the same press, ticked or not", async () => {
     const sha = put("unnamed.pdf", [["Some Title Not Found Anywhere", prose(17)]]);
     await scanUploads(s);
@@ -325,7 +340,7 @@ describe("filing from the intake page", () => {
     const calls = fakeZotero();
     const out = await uploadAction(s, new URLSearchParams([["do", "file"], [`doi:${sha}`, "10.1000/work.7"]]));
     expect(out.message).toContain("Sent 1 filing");
-    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file"]);
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_update_item"]);
     expect(calls[0].args).toMatchObject({ source: "10.1000/work.7", source_type: "doi" });
   });
 
