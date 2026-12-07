@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { citekeyAction, citekeyFor, citekeyForItem, cslName, keylessPapers, mintCitekey } from "../src/citekeys.js";
+import { aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Metadata } from "../src/lookup.js";
@@ -135,5 +135,64 @@ describe("the Citekeys tab", () => {
     expect(bad).toMatchObject({ sync: false });
     expect(bad.message).toContain("roe2001other is taken");
     expect(bad.message).toContain("isn't a citekey");
+  });
+});
+
+describe("keys that don't follow the rule", () => {
+  const putKeyed = (key: string, citekey: string, extra?: string) =>
+    s.db.prepare("INSERT INTO items (key, version, item_type, title, creators, year, citekey, data) VALUES (?, 1, 'journalArticle', 'Joint Work on Mobility', ?, 2019, ?, ?)")
+      .run(key, JSON.stringify([{ type: "author", name: "Jones, Ann" }, { type: "author", name: "Smith, Bo" }]), citekey, JSON.stringify({ extra }));
+
+  it("knows the rule's keys by any author, with or without a suffix", () => {
+    const csl = { title: "Joint Work on Mobility", author: [{ family: "Jones", given: "Ann" }, { family: "Smith", given: "Bo" }], issued: { "date-parts": [[2019]] } };
+    for (const key of ["jones2019joint", "Smith2019Joint", "jones2019jointb"]) expect(followsRule(key, csl), key).toBe(true);
+    for (const key of ["JonesSmith2019", "jones2019jointab", "jones2018joint"]) expect(followsRule(key, csl), key).toBe(false);
+  });
+
+  it("keeps the old key with the aliases already there, and the Extra line in step", () => {
+    expect(aliasesOf("Something: else\ntex.ids: a1, b2\n")).toEqual(["a1", "b2"]);
+    expect(replaceCalls("ITEM0001", "OldKey99", "jones2019joint", "tex.ids: older1\nCitation Key: OldKey99")).toEqual([
+      { tool: "zotero_batch_update", arguments: { item_keys: ["ITEM0001"], set_keys: { "tex.ids": "older1, OldKey99", "Citation Key": "jones2019joint" } } },
+      { tool: "zotero_update_item", arguments: { item_key: "ITEM0001", fields: { citation_key: "jones2019joint" } } },
+    ]);
+    expect(replaceCalls("ITEM0001", "OldKey99", "jones2019joint", "tex.ids: OldKey99")[0].arguments.set_keys).toEqual({ "tex.ids": "OldKey99" });
+  });
+
+  it("lists off-rule keys unticked, and replaces the ticked ones, alias first", async () => {
+    putKeyed("OLD00001", "JonesSmith2019", "tex.ids: js19");
+    putKeyed("OLD00002", "jones2019joint");
+    putKeyed("OLD00003", "MobilityPaper");
+    expect(offRulePapers(s).map((p) => [p.key, p.options[0], p.aliases])).toEqual([
+      ["OLD00001", "jones2019jointa", ["js19"]], ["OLD00003", "jones2019jointb", []],
+    ]);
+    const html = adminCitekeys(s, { publicLevel: "none" });
+    expect(html).toContain('name="item" value="OLD00001" aria-label="Replace this key">');
+    expect(html).toContain('<datalist id="rk-OLD00001"><option value="jones2019jointa"><option value="smith2019joint"></datalist>');
+
+    const calls: { tool: string; args: Record<string, unknown> }[] = [];
+    setZoteroConnector(async () => ({
+      async call(tool, args) {
+        calls.push({ tool, args });
+        if (tool === "zotero_batch_update" && (args.item_keys as string[])[0] === "OLD00003") throw new ToolRefused("Error: locked");
+        return "Done.";
+      },
+      async close() {},
+    }));
+    const out = await citekeyAction(s, new URLSearchParams([
+      ["do", "replace"],
+      ["item", "OLD00001"], ["was:OLD00001", "JonesSmith2019"], ["key:OLD00001", "smith2019joint"],
+      ["item", "OLD00003"], ["was:OLD00003", "MobilityPaper"], ["key:OLD00003", "jones2019jointb"],
+      ["item", "OLD00002"], ["was:OLD00002", "somethingelse"], ["key:OLD00002", "jones2019jointc"],
+    ]));
+    expect(calls).toEqual([
+      { tool: "zotero_batch_update", args: { item_keys: ["OLD00001"], set_keys: { "tex.ids": "js19, JonesSmith2019" } } },
+      { tool: "zotero_update_item", args: { item_key: "OLD00001", fields: { citation_key: "smith2019joint" } } },
+      { tool: "zotero_batch_update", args: { item_keys: ["OLD00003"], set_keys: { "tex.ids": "MobilityPaper" } } },
+    ]);
+    expect(out.sync).toBe(true);
+    expect(out.message).toContain("Replaced 1 citekey in Zotero, each old key kept as an alias");
+    expect(out.message).toContain("OLD00003: Error: locked");
+    expect(out.message).toContain("OLD00002: its key is jones2019joint now, not somethingelse");
+    expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["smith2019joint"]);
   });
 });

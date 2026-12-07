@@ -67,7 +67,7 @@ requires one.
 
 | | Where | What |
 |---|---|---|
-| Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Tabs: Dashboard, Papers, Journals, Collections, Upload, Intake, Library health (PDFs not indexed, file-position labels, missing metadata, duplicates), Quotes, Citekeys (proposes keys for papers without one and writes the ticked ones to Zotero through zotero-mcp), Changes, Sync log, About (settings and the services papers-mcp uses) |
+| Admin | `/admin` on port 8000 (LAN or Cloudflare Access) | Tabs: Dashboard, Papers, Journals, Collections, Upload, Intake, Library health (PDFs not indexed, file-position labels, missing metadata, duplicates), Quotes, Citekeys (proposes keys for papers without one, a key per author to choose from, and writes the ticked ones to Zotero through zotero-mcp; replaces keys that don't follow the rule on request, keeping each old key as a `tex.ids` alias so manuscripts that cite it still build from an exported references.bib), Changes, Sync log, About (settings and the services papers-mcp uses) |
 | Reading | `/admin/papers`, `/admin/papers/<key>`, `/admin/papers/<pdf>/read` (same access) | The papers list (search; filter by collection, year, and journal; sort by citekey, title, year, journal, or date added; group by journal), a paper's page with links to Zotero's reader, and the shared Reader over a PDF's text |
 | Public | port 8001, when `PAPERS_PUBLIC=catalogue` | The catalogue: `/`, `/papers`, `/papers/<key>`, `/site.json`; bibliographic details only |
 

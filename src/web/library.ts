@@ -1,4 +1,4 @@
-import { keylessPapers } from "../citekeys.js";
+import { keylessPapers, offRulePapers } from "../citekeys.js";
 import type { Stores } from "../papers.js";
 import { type AdminContext, JOURNAL, badge, page } from "./admin.js";
 import { esc, num } from "./layout.js";
@@ -106,8 +106,28 @@ ${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" :
       ? `<datalist id="ck-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}${r.blockers.length
       ? `<div class="bad-text">${esc(r.blockers.join(", "))}: fix the record in Zotero, or tick it to write this key anyway.</div>` : ""}</td>
 <td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
-${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first, or pick another author&rsquo;s from its list. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}`;
+${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first, or pick another author&rsquo;s from its list. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}
+${offRuleSection(s, writes)}`;
   return page(c, "Citekeys", "/admin/citekeys", body);
+}
+
+/**
+ * Papers whose key isn't the rule's, often a key from before Better BibTeX that manuscripts cite. Nothing is ticked:
+ * replacing one is a choice. The old key is kept as an alias, so manuscripts keep building until they're updated.
+ */
+function offRuleSection(s: Stores, writes: boolean): string {
+  const rows = offRulePapers(s);
+  const head = `<h2>Keys that don't follow the rule <span class="count">${num(rows.length)}</span></h2>`;
+  if (!rows.length) return `${head}<p class="empty">None.</p>`;
+  return `${head}<details class="group"><summary><strong>Show them</strong> <span class="note">Replacing a key keeps the old one as an alias in the item&rsquo;s Extra (<code>tex.ids</code>), which Better BibTeX exports as BibLaTeX <code>ids</code>: a manuscript citing the old key still builds from a references.bib exported from desktop Zotero, and holdings-mcp resolves it too, until the manuscript is updated.</span></summary>
+<form method="post" action="/admin/citekeys"><input type="hidden" name="do" value="replace">
+<table><thead><tr><th>Replace</th><th>Now</th><th>With</th><th>Paper</th><th>Year</th><th>Title</th></tr></thead><tbody>${rows.map((r) =>
+    `<tr><td><input type="checkbox" name="item" value="${esc(r.key)}" aria-label="Replace this key"><input type="hidden" name="was:${esc(r.key)}" value="${esc(r.citekey)}"></td>
+<td><code>${esc(r.citekey)}</code>${r.aliases.length ? `<div class="note">aliases: ${r.aliases.map((a) => `<code>${esc(a)}</code>`).join(" ")}</div>` : ""}</td>
+<td><input type="text" name="key:${esc(r.key)}" value="${esc(r.options[0])}" size="24" aria-label="New citekey" spellcheck="false"${r.options.length > 1 ? ` list="rk-${esc(r.key)}"` : ""}>${r.options.length > 1
+      ? `<datalist id="rk-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}</td>
+<td>${paperLink(r.key, r.citekey)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>
+${writes ? '<p><button>Replace the ticked keys in Zotero</button> <span class="note">through zotero-mcp: the old key into the aliases first, then the new key.</span></p>' : ""}</form></details>`;
 }
 
 /** A folded group of rows with its count, open when it has any. */

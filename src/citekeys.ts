@@ -186,42 +186,119 @@ export function keylessPapers(s: Stores): (Keyless & { proposed: string | null; 
   });
 }
 
+/** The aliases an item's Extra gives (Better BibTeX's `tex.ids: a, b`, exported as BibLaTeX `ids`). */
+export function aliasesOf(extra: string | undefined | null): string[] {
+  const line = (extra ?? "").match(/^\s*tex\.ids\s*:\s*(.*)$/im)?.[1] ?? "";
+  return line.split(/[,\s]+/).map((k) => k.trim()).filter(Boolean);
+}
+
 /**
- * The Citekeys tab's "Write to Zotero": the ticked papers' keys, as the person left them in the form, checked and
- * written through zotero-mcp. Pressing the button is the owner's approval. A paper that has a key by now, or a key
- * that is malformed or taken (here, or twice in the form), is left out and named in the message.
+ * The calls that replace an item's citekey and keep the old one working: first the old key joins the aliases in
+ * Extra (`tex.ids`, kept as they are otherwise), so a references.bib exported from Zotero still has it for
+ * manuscripts that cite it, then the new key. A "Citation Key:" line in Extra, if the item has one, gets the new key
+ * too, so the two never disagree. If the first call fails the key isn't changed.
+ */
+export function replaceCalls(itemKey: string, from: string, to: string, extra: string | null | undefined): Call[] {
+  const aliases = aliasesOf(extra).filter((k) => k.toLowerCase() !== to.toLowerCase());
+  if (!aliases.some((k) => k.toLowerCase() === from.toLowerCase())) aliases.push(from);
+  const extraLine = /^\s*Citation Key\s*:/im.test(extra ?? "");
+  return [
+    { tool: "zotero_batch_update", arguments: { item_keys: [itemKey], set_keys: { "tex.ids": aliases.join(", "), ...(extraLine ? { "Citation Key": to } : {}) } } },
+    citekeyCall(to, itemKey),
+  ];
+}
+
+/** The keys the rule gives this item, one per author (before any a–z suffix). */
+function ruleKeys(csl: CslItem): string[] {
+  const authors = (csl.author ?? []).slice(0, 10);
+  const keys = new Set<string>();
+  for (let i = 0; i < Math.max(1, authors.length); i++) {
+    const key = proposeCitekey(i ? { ...csl, author: [authors[i], ...authors.filter((_, j) => j !== i)] } : csl);
+    if (key) keys.add(key.toLowerCase());
+  }
+  return [...keys];
+}
+
+/** Whether a key is the rule's for this item, by any of its authors, with or without an a–z suffix. */
+export function followsRule(key: string, csl: CslItem): boolean {
+  const k = key.toLowerCase();
+  return ruleKeys(csl).some((base) => k === base || (k.length === base.length + 1 && k.startsWith(base) && /[a-z]$/.test(k)));
+}
+
+interface Keyed { key: string; citekey: string; title: string; year: number | null; venue: string | null; creators: string; data: string }
+
+/**
+ * The papers whose key isn't the rule's (often keys from before Better BibTeX), each with the rule's keys to replace
+ * it with and the aliases it has already. Papers the rule can't key (no author, no year) aren't listed.
+ */
+export function offRulePapers(s: Stores): { key: string; citekey: string; title: string; year: number | null; venue: string | null; options: string[]; aliases: string[] }[] {
+  const rows = s.db.prepare(`SELECT key, citekey, title, year, venue, creators, data FROM items WHERE trashed = 0 AND citekey IS NOT NULL AND trim(citekey) != ''
+    ORDER BY citekey COLLATE NOCASE`).all() as Keyed[];
+  const taken = keysTaken(s);
+  const out = [];
+  for (const r of rows) {
+    const csl = cslOfItem(s, r);
+    if (blockersOf(csl).length || followsRule(r.citekey, csl)) continue;
+    const options = keyOptions(s, csl, taken);
+    if (!options.length) continue;
+    taken.add(options[0].toLowerCase());
+    let extra: string | undefined;
+    try { extra = (JSON.parse(r.data) as { extra?: string }).extra; } catch { /* none */ }
+    out.push({ key: r.key, citekey: r.citekey, title: r.title, year: r.year, venue: r.venue, options, aliases: aliasesOf(extra) });
+  }
+  return out;
+}
+
+/**
+ * The Citekeys tab's two buttons. "write" (the default): the ticked keyless papers' keys, as the person left them in
+ * the form. "replace": the ticked papers' keys replaced with the rule's, each old key kept as an alias. Checked, then
+ * written through zotero-mcp; pressing the button is the owner's approval. A paper whose key isn't as the list showed
+ * it any more, or a key that is malformed or taken (here, or twice in the form), is left out and named in the message.
  */
 export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise<{ message: string; sync: boolean }> {
+  const replace = fields.get("do") === "replace";
   const picked = [...new Set(fields.getAll("item"))];
-  if (!picked.length) return { message: "Tick the papers whose keys to write.", sync: false };
-  const item = s.db.prepare("SELECT key, citekey FROM items WHERE key = ? AND trashed = 0");
+  if (!picked.length) return { message: replace ? "Tick the papers whose keys to replace." : "Tick the papers whose keys to write.", sync: false };
+  const item = s.db.prepare("SELECT key, citekey, data FROM items WHERE key = ? AND trashed = 0");
   const taken = keysTaken(s);
   const problems: string[] = [];
-  const calls: Call[] = [];
+  const groups: Call[][] = [];
   for (const key of picked) {
     const want = (fields.get(`key:${key}`) ?? "").trim();
-    const row = item.get(key) as { key: string; citekey: string | null } | undefined;
+    const row = item.get(key) as { key: string; citekey: string | null; data: string } | undefined;
+    const has = row?.citekey?.trim() || null;
+    const was = (fields.get(`was:${key}`) ?? "").trim();
     if (!row) problems.push(`${key}: not in the library`);
-    else if (row.citekey?.trim()) problems.push(`${key}: has ${row.citekey} already`);
+    else if (!replace && has) problems.push(`${key}: has ${has} already`);
+    else if (replace && (!has || has !== was)) problems.push(`${key}: its key is ${has ?? "gone"} now, not ${was}; reload the page`);
     else if (!CITEKEY_SHAPE.test(want)) problems.push(`${key}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
+    else if (has && has.toLowerCase() === want.toLowerCase()) problems.push(`${key}: has ${want} already`);
     else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${key}: ${want} is taken`);
     else {
       // Held before any call is made (all in this synchronous pass), so a filing or another press can't take it meanwhile.
       taken.add(want.toLowerCase());
       reserveCitekey(s, want, key);
-      calls.push(citekeyCall(want, key));
+      let extra: string | undefined;
+      try { extra = (JSON.parse(row.data) as { extra?: string }).extra; } catch { /* none */ }
+      groups.push(has ? replaceCalls(key, has, want, extra) : [citekeyCall(want, key)]);
     }
   }
-  const done = calls.length ? await callEach(s, calls) : [];
+  const done = groups.length ? await callEach(s, groups) : [];
   const ok = done.filter((d) => d.ok);
-  for (const d of done.filter((d) => !d.ok)) {
-    // Refused: not written, so free again. Cut off: it may be written, so held until the index says or it lapses.
-    if (d.refused) releaseCitekey(s, (d.call.arguments.fields as { citation_key: string }).citation_key);
-    problems.push(`${d.call.arguments.item_key}: ${d.error}`);
-  }
+  done.forEach((d, i) => {
+    if (d.ok) return;
+    const group = groups[i];
+    const wanted = (group[group.length - 1].arguments.fields as { citation_key: string }).citation_key;
+    // Refused: the key wasn't written, so it's free again. Cut off: it may be written, so held until the index says or it lapses.
+    if (d.refused) releaseCitekey(s, wanted);
+    problems.push(`${group[0].arguments.item_key ?? (group[0].arguments.item_keys as string[])[0]}: ${d.error}${d.made ? " (its old key was added to its aliases; the key itself wasn't changed)" : ""}`);
+  });
+  const n = ok.length;
   const message = [
-    ok.length ? `Wrote ${ok.length} citekey${ok.length === 1 ? "" : "s"} to Zotero; they show here after the sync that has started.` : "No citekey written.",
+    n ? (replace ? `Replaced ${n} citekey${n === 1 ? "" : "s"} in Zotero, each old key kept as an alias (tex.ids), so manuscripts that cite it still build from an exported references.bib;`
+      : `Wrote ${n} citekey${n === 1 ? "" : "s"} to Zotero;`) + " they show here after the sync that has started."
+      : replace ? "No citekey replaced." : "No citekey written.",
     problems.length ? `Left out: ${problems.join("; ")}.` : "",
   ].filter(Boolean).join(" ");
-  return { message, sync: ok.length > 0 };
+  return { message, sync: n > 0 };
 }

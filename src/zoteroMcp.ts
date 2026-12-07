@@ -58,20 +58,26 @@ export function setZoteroConnector(fn: ((url: string) => Promise<ZoteroCaller>) 
 }
 
 /**
- * Makes independent calls (each names its own item), one after another, through one connection; a call refused or
- * cut off doesn't stop the rest. For writes a person asked for on the admin page, such as the Citekeys tab's.
+ * Makes independent groups of calls (each group about its own item), one after another, through one connection. A
+ * call refused or cut off ends its group (the group's later calls aren't made) but not the others. For writes a
+ * person asked for on the admin page, such as the Citekeys tab's. Returns one result per group: its last call made.
  */
-export async function callEach(s: Stores, calls: Call[]): Promise<{ call: Call; ok: boolean; error?: string; refused?: boolean }[]> {
+export async function callEach(s: Stores, groups: Call[][]): Promise<{ call: Call; ok: boolean; error?: string; refused?: boolean; made: number }[]> {
   if (!s.config.zoteroMcpUrl) throw new ZoteroMcpError("Writing to Zotero from this page is off (PAPERS_ZOTERO_MCP_URL).");
   const zotero = await connector(s.config.zoteroMcpUrl);
-  const out: { call: Call; ok: boolean; error?: string; refused?: boolean }[] = [];
+  const out: { call: Call; ok: boolean; error?: string; refused?: boolean; made: number }[] = [];
   try {
-    for (const call of calls) {
-      try {
-        await zotero.call(call.tool, call.arguments);
-        out.push({ call, ok: true });
-      } catch (error) {
-        out.push({ call, ok: false, error: (error as Error).message.slice(0, 300), refused: error instanceof ToolRefused });
+    for (const group of groups) {
+      let made = 0;
+      for (const call of group) {
+        try {
+          await zotero.call(call.tool, call.arguments);
+          made += 1;
+          if (made === group.length) out.push({ call, ok: true, made });
+        } catch (error) {
+          out.push({ call, ok: false, error: (error as Error).message.slice(0, 300), refused: error instanceof ToolRefused, made });
+          break;
+        }
       }
     }
   } finally {
