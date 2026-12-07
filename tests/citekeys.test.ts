@@ -153,6 +153,9 @@ describe("keys that don't follow the rule", () => {
 
   it("keeps the old key with the aliases already there, and the Extra line in step", () => {
     expect(aliasesOf("Something: else\ntex.ids: a1, b2\n")).toEqual(["a1", "b2"]);
+    // Every line counts: set_keys keeps only the first "tex.ids:" line, so the merged value carries the second's.
+    expect(aliasesOf("tex.ids: a1\nnote\nTEX.IDS: @b2, a1")).toEqual(["a1", "b2"]);
+    expect(replaceCalls("ITEM0001", "OldKey99", "jones2019joint", "tex.ids: a1\ntex.ids: b2")[0].arguments.set_keys).toEqual({ "tex.ids": "a1, b2, OldKey99" });
     expect(replaceCalls("ITEM0001", "OldKey99", "jones2019joint", "tex.ids: older1\nCitation Key: OldKey99")).toEqual([
       { tool: "zotero_batch_update", arguments: { item_keys: ["ITEM0001"], set_keys: { "tex.ids": "older1, OldKey99", "Citation Key": "jones2019joint" } } },
       { tool: "zotero_update_item", arguments: { item_key: "ITEM0001", fields: { citation_key: "jones2019joint" } } },
@@ -196,5 +199,13 @@ describe("keys that don't follow the rule", () => {
     expect(out.message).toContain("OLD00003: Error: locked");
     expect(out.message).toContain("OLD00002: its key is jones2019joint now, not somethingelse");
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["smith2019joint"]);
+
+    // A raw "tex.ids=" line can't be merged through set_keys: left to Zotero, nothing written, the key free again.
+    putKeyed("RAW00001", "RawKey", "tex.ids= older");
+    calls.length = 0;
+    const raw = await citekeyAction(s, new URLSearchParams([["do", "replace"], ["item", "RAW00001"], ["was:RAW00001", "RawKey"], ["key:RAW00001", "jones2019jointd"]]));
+    expect(calls).toEqual([]);
+    expect(raw.message).toContain('has a "tex.ids=" line');
+    expect(s.data.prepare("SELECT citekey FROM citekey_reservations WHERE citekey = 'jones2019jointd'").get()).toBeUndefined();
   });
 });

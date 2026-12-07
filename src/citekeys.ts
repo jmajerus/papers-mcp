@@ -186,11 +186,21 @@ export function keylessPapers(s: Stores): (Keyless & { proposed: string | null; 
   });
 }
 
-/** The aliases an item's Extra gives (Better BibTeX's `tex.ids: a, b`, exported as BibLaTeX `ids`). */
+/**
+ * The aliases an item's Extra gives: every `tex.ids: a, b` line (Better BibTeX copies tex.* lines into its export, so
+ * they come out as `ids`), and the raw `tex.ids= a` form. All lines are read, since zotero_batch_update's set_keys
+ * keeps only the first "tex.ids:" line and the merged value must hold the others' aliases.
+ */
 export function aliasesOf(extra: string | undefined | null): string[] {
-  const line = (extra ?? "").match(/^\s*tex\.ids\s*:\s*(.*)$/im)?.[1] ?? "";
-  return line.split(/[,\s]+/).map((k) => k.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const m of (extra ?? "").matchAll(/^\s*tex\.ids\s*[:=]\s*(.*)$/gim)) {
+    for (const k of m[1].split(/[,\s]+/).map((a) => a.trim().replace(/^@/, "")).filter(Boolean)) if (!out.some((o) => o.toLowerCase() === k.toLowerCase())) out.push(k);
+  }
+  return out;
 }
+
+/** A raw `tex.ids=` line, which set_keys can't edit (it isn't a "Key:" line) and a second line would duplicate. */
+const rawAliasLine = (extra: string | undefined | null) => /^\s*tex\.ids\s*=/im.test(extra ?? "");
 
 /**
  * The calls that replace an item's citekey and keep the old one working: first the old key joins the aliases in
@@ -280,6 +290,11 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
       reserveCitekey(s, want, key);
       let extra: string | undefined;
       try { extra = (JSON.parse(row.data) as { extra?: string }).extra; } catch { /* none */ }
+      if (has && rawAliasLine(extra)) {
+        releaseCitekey(s, want);
+        problems.push(`${key}: its Extra has a "tex.ids=" line, which can't be merged safely; change its key in Zotero, adding ${has} to that line`);
+        continue;
+      }
       groups.push(has ? replaceCalls(key, has, want, extra) : [citekeyCall(want, key)]);
     }
   }
