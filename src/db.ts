@@ -18,7 +18,7 @@ export type DB = Database.Database;
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
 export const INDEX_SCHEMA = 7;
-export const DATA_SCHEMA = 3;
+export const DATA_SCHEMA = 4;
 
 const INDEX = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS refresh_runs (
 
 const DATA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Citekeys papers-mcp minted or the owner wrote (src/citekeys.ts), held until the index has them, so no key is given
+-- twice in the meantime: item_key is the item it is for, null for one not yet added.
+CREATE TABLE IF NOT EXISTS citekey_reservations (citekey TEXT PRIMARY KEY COLLATE NOCASE, item_key TEXT, reserved_at TEXT NOT NULL);
 -- A printed numbering someone checked: ranges of { file_page, page_label }, for the file with this md5.
 CREATE TABLE IF NOT EXISTS label_pins (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL

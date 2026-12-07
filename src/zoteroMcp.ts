@@ -61,17 +61,17 @@ export function setZoteroConnector(fn: ((url: string) => Promise<ZoteroCaller>) 
  * Makes independent calls (each names its own item), one after another, through one connection; a call refused or
  * cut off doesn't stop the rest. For writes a person asked for on the admin page, such as the Citekeys tab's.
  */
-export async function callEach(s: Stores, calls: Call[]): Promise<{ call: Call; ok: boolean; error?: string }[]> {
+export async function callEach(s: Stores, calls: Call[]): Promise<{ call: Call; ok: boolean; error?: string; refused?: boolean }[]> {
   if (!s.config.zoteroMcpUrl) throw new ZoteroMcpError("Writing to Zotero from this page is off (PAPERS_ZOTERO_MCP_URL).");
   const zotero = await connector(s.config.zoteroMcpUrl);
-  const out: { call: Call; ok: boolean; error?: string }[] = [];
+  const out: { call: Call; ok: boolean; error?: string; refused?: boolean }[] = [];
   try {
     for (const call of calls) {
       try {
         await zotero.call(call.tool, call.arguments);
         out.push({ call, ok: true });
       } catch (error) {
-        out.push({ call, ok: false, error: (error as Error).message.slice(0, 300) });
+        out.push({ call, ok: false, error: (error as Error).message.slice(0, 300), refused: error instanceof ToolRefused });
       }
     }
   } finally {

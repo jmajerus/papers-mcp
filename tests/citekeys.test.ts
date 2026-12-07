@@ -30,6 +30,8 @@ describe("minting", () => {
     expect(cslName("Ann B. Doe")).toEqual({ family: "Doe", given: "Ann B." });
     expect(cslName("Van der Berg JA", "PubMed")).toEqual({ family: "Van der Berg", given: "JA" });
     expect(cslName("UNESCO")).toEqual({ literal: "UNESCO" });
+    expect(cslName("World Health Organization", "Crossref")).toEqual({ literal: "World Health Organization" });
+    expect(citekeyFor(s, meta("Global Report on Health", ["World Health Organization"], 2020))?.key).toBe("who2020global");
   });
 
   it("makes author-year-word keys, suffixed past the library's and those promised to filings", () => {
@@ -46,8 +48,26 @@ describe("minting", () => {
       tool: "zotero_update_item", arguments: { item_key: "<the key zotero_add_item returned>", fields: { citation_key: "taylor1979liberty" } }, when: "added",
     });
     const item = { key: "ITEM0001", title: "Liberty", creators: JSON.stringify([{ type: "editor", name: "Ed, Ito" }, { type: "author", name: "Taylor, Charles" }]), year: 1979, citekey: null };
-    expect(citekeyForItem(s, item)?.call).toEqual({ tool: "zotero_update_item", arguments: { item_key: "ITEM0001", fields: { citation_key: "taylor1979liberty" } } });
+    // The first key is held for its filing, so the next paper gets the suffix.
+    expect(citekeyForItem(s, item)?.call).toEqual({ tool: "zotero_update_item", arguments: { item_key: "ITEM0001", fields: { citation_key: "taylor1979libertya" } } });
     expect(citekeyForItem(s, { ...item, citekey: "taylor1979" })).toBeNull();
+  });
+});
+
+describe("organizations and reservations", () => {
+  it("keys an organization in Zotero by its acronym, from the item's own record", () => {
+    s.db.prepare("INSERT INTO items (key, version, item_type, title, creators, year, data) VALUES ('ORG00001', 1, 'report', 'Global Report on Health', ?, 2020, ?)")
+      .run(JSON.stringify([{ type: "author", name: "World Health Organization" }]), JSON.stringify({ creators: [{ creatorType: "author", name: "World Health Organization" }] }));
+    expect(keylessPapers(s)[0].proposed).toBe("who2020global");
+  });
+
+  it("holds a minted key after its filing is sent, until the index has it", () => {
+    const first = citekeyFor(s, meta("Liberty", ["Taylor, Charles"], 1979))!;
+    s.data.prepare("INSERT INTO intake (ident, input, status, detail, created_at, updated_at) VALUES ('upload:y', 'y', 'sent', '{\"sent_at\":\"now\"}', ?, ?)").run(new Date().toISOString(), new Date().toISOString());
+    expect(citekeyFor(s, meta("Liberty", ["Taylor, Charles"], 1979))?.key).toBe(`${first.key}a`);
+    putItem("SYNCED01", "Liberty", [{ type: "author", name: "Taylor, Charles" }], 1979, first.key);
+    keylessPapers(s);
+    expect(s.data.prepare("SELECT citekey FROM citekey_reservations ORDER BY citekey").pluck().all()).toEqual(["taylor1979libertya"]);
   });
 });
 
@@ -90,6 +110,10 @@ describe("the Citekeys tab", () => {
     expect(out.message).toContain("Wrote 1 citekey to Zotero");
     expect(out.message).toContain("HAS00001: has roe2001other already");
     expect(out.message).toContain("NEW00002: Error: item locked");
+
+    // Written, or refused and free again: a written key is held until the sync; the refused one is not.
+    expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["taylor2017negative"]);
+    expect(keylessPapers(s).find((p) => p.key === "NEW00001")?.proposed).not.toBe("taylor2017negative");
 
     calls.length = 0;
     const bad = await citekeyAction(s, new URLSearchParams([["item", "NEW00001"], ["key:NEW00001", "roe2001other"], ["item", "NEW00002"], ["key:NEW00002", "two words"]]));

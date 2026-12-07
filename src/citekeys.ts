@@ -1,5 +1,6 @@
 import { type CslItem, type CslName, proposeCitekey } from "@jmajerus/citekey";
 import type { Metadata } from "./lookup.js";
+import { now } from "./db.js";
 import type { Stores } from "./papers.js";
 import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
 
@@ -12,7 +13,10 @@ import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
  * with an a–z suffix as Better BibTeX does.
  */
 
-/** A name as a lookup or Zotero gives it: "Family, Given", or "Given Family" (PubMed: "Family GA"). */
+/**
+ * A name as a lookup gives it: "Family, Given", or "Given Family" (PubMed: "Family GA"). Crossref gives a person as
+ * "Family, Given" and an organization by its name alone, so a Crossref name without a comma is an organization.
+ */
 export function cslName(name: string, source?: string): CslName {
   const n = name.trim();
   if (n.includes(",")) {
@@ -20,7 +24,7 @@ export function cslName(name: string, source?: string): CslName {
     return { family: family.trim(), given: rest.join(",").trim() };
   }
   const words = n.split(/\s+/);
-  if (words.length === 1) return { literal: n };
+  if (words.length === 1 || source === "Crossref") return { literal: n };
   if (source === "PubMed") return { family: words.slice(0, -1).join(" "), given: words[words.length - 1] };
   return { family: words[words.length - 1], given: words.slice(0, -1).join(" ") };
 }
@@ -33,21 +37,43 @@ export function cslOf(m: { title: string; authors: string[]; year: number | null
   };
 }
 
-/** Keys in use or promised: every item's here, and those in filings prepared but not yet in the index. */
-function keysTaken(s: Stores): Set<string> {
+const RESERVATION_DAYS = 30;
+
+/**
+ * Keys in use or promised: every item's here, those reserved (minted for a filing, or written from the Citekeys tab)
+ * and not yet in the index, and those in filings still to be sent. A reservation is let go once the index has the
+ * key, or after 30 days unconfirmed (a filing given up).
+ */
+export function keysTaken(s: Stores): Set<string> {
   const taken = new Set((s.db.prepare("SELECT lower(citekey) FROM items WHERE citekey IS NOT NULL").pluck().all() as string[]));
-  for (const detail of s.data.prepare("SELECT detail FROM intake WHERE status IN ('prepared', 'sending', 'stalled', 'sent') AND detail LIKE '%citation_key%'").pluck().all() as string[]) {
+  const cutoff = new Date(Date.now() - RESERVATION_DAYS * 86_400_000).toISOString();
+  const drop = s.data.prepare("DELETE FROM citekey_reservations WHERE citekey = ?");
+  for (const r of s.data.prepare("SELECT citekey, reserved_at FROM citekey_reservations").all() as { citekey: string; reserved_at: string }[]) {
+    if (taken.has(r.citekey.toLowerCase()) || r.reserved_at < cutoff) drop.run(r.citekey);
+    else taken.add(r.citekey.toLowerCase());
+  }
+  for (const detail of s.data.prepare("SELECT detail FROM intake WHERE status IN ('prepared', 'sending', 'stalled') AND detail LIKE '%citation_key%'").pluck().all() as string[]) {
     for (const m of detail.matchAll(/"citation_key":"([^"]+)"/g)) taken.add(m[1].toLowerCase());
   }
   return taken;
 }
 
-/** A unique key for this item, or null when the rule finds nothing to build one from. */
-export function mintCitekey(s: Stores, csl: CslItem, also: Set<string> = new Set()): string | null {
+/** Holds a key until the index has it. False when it is held already (for another item). */
+export function reserveCitekey(s: Stores, key: string, itemKey: string | null = null): boolean {
+  const held = s.data.prepare("SELECT item_key FROM citekey_reservations WHERE citekey = ?").get(key) as { item_key: string | null } | undefined;
+  if (held) return itemKey !== null && held.item_key === itemKey;
+  s.data.prepare("INSERT INTO citekey_reservations (citekey, item_key, reserved_at) VALUES (?, ?, ?)").run(key, itemKey, now());
+  return true;
+}
+
+export function releaseCitekey(s: Stores, key: string): void {
+  s.data.prepare("DELETE FROM citekey_reservations WHERE citekey = ?").run(key);
+}
+
+/** A unique key for this item, or null when the rule finds nothing to build one from. Reserves nothing. */
+export function mintCitekey(s: Stores, csl: CslItem, taken: Set<string> = keysTaken(s)): string | null {
   const base = proposeCitekey(csl);
   if (!base) return null;
-  const taken = keysTaken(s);
-  for (const k of also) taken.add(k.toLowerCase());
   if (!taken.has(base.toLowerCase())) return base;
   for (const suffix of "abcdefghijklmnopqrstuvwxyz") if (!taken.has(`${base}${suffix}`.toLowerCase())) return `${base}${suffix}`;
   return null;
@@ -61,29 +87,55 @@ export function citekeyCall(key: string, itemKey: string = ADDED_KEY): Call {
   return { tool: "zotero_update_item", arguments: { item_key: itemKey, fields: { citation_key: key } }, ...(itemKey === ADDED_KEY ? { when: "added" } : {}) };
 }
 
-/** A filing's key from its lookup, as a call: null when no key can be made. */
+/** A filing's key from its lookup, reserved, as a call: null when no key can be made. */
 export function citekeyFor(s: Stores, m: Metadata, itemKey?: string): { key: string; call: Call } | null {
   const key = mintCitekey(s, cslOf(m, m.source));
-  return key ? { key, call: citekeyCall(key, itemKey) } : null;
+  if (!key) return null;
+  reserveCitekey(s, key, itemKey ?? null);
+  return { key, call: citekeyCall(key, itemKey) };
 }
 
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */
 export const CITEKEY_SHAPE = /^[A-Za-z0-9_][A-Za-z0-9_:.\-+]{0,79}$/;
 
-/** An item here as the rule's input: its authors (else everyone named), year, and title. */
-export function cslOfItem(item: { title: string; creators: string; year: number | null }): CslItem {
-  let creators: { type?: string; name: string }[] = [];
-  try { creators = JSON.parse(item.creators); } catch { /* none */ }
-  const authors = creators.filter((c) => c.type === "author");
-  return cslOf({ title: item.title, authors: (authors.length ? authors : creators).map((c) => c.name), year: item.year });
+type ZoteroCreator = { creatorType?: string; firstName?: string; lastName?: string; name?: string };
+
+/**
+ * An item here as the rule's input: its authors (else everyone named), year, and title. Names come from the item's
+ * Zotero record, where an organization is a single-field name, so it keys by its acronym (who) as a literal.
+ */
+export function cslOfItem(s: Stores, item: { key: string; title: string; creators: string; year: number | null }): CslItem {
+  let creators: ZoteroCreator[] = [];
+  try {
+    const data = s.db.prepare("SELECT data FROM items WHERE key = ?").pluck().get(item.key) as string | undefined;
+    creators = (data ? (JSON.parse(data) as { creators?: ZoteroCreator[] }).creators : undefined) ?? [];
+  } catch { /* the index's names below */ }
+  if (!creators.length) {
+    try {
+      creators = (JSON.parse(item.creators) as { type?: string; name: string }[]).map((c) => ({ creatorType: c.type, ...(c.name.includes(",") ? { lastName: c.name.split(",")[0].trim(), firstName: c.name.split(",").slice(1).join(",").trim() } : { name: c.name }) }));
+    } catch { /* none */ }
+  }
+  const authors = creators.filter((c) => c.creatorType === "author");
+  const names: CslName[] = (authors.length ? authors : creators).map((c) => (c.name ? { literal: c.name } : { family: c.lastName ?? "", given: c.firstName ?? "" }));
+  return {
+    title: item.title,
+    ...(names.length ? { author: names } : {}),
+    ...(item.year ? { issued: { "date-parts": [[item.year]] } } : {}),
+  };
 }
 
-/** The call that gives an item here a key, when it has none: null when it has one, or none can be made. */
+/** The call that gives an item here a key, reserved, when it has none: null when it has one, or none can be made. */
 export function citekeyForItem(s: Stores, item: { key: string; title: string; creators: string; year: number | null; citekey: string | null }): { key: string; call: Call } | null {
   if (item.citekey) return null;
-  const key = mintCitekey(s, cslOfItem(item));
-  return key ? { key, call: citekeyCall(key, item.key) } : null;
+  const key = mintCitekey(s, cslOfItem(s, item));
+  if (!key) return null;
+  reserveCitekey(s, key, item.key);
+  return { key, call: citekeyCall(key, item.key) };
 }
+
+/** A key reserved for this very item (a press that was cut off, pressed again). */
+const reservedFor = (s: Stores, key: string, itemKey: string) =>
+  (s.data.prepare("SELECT item_key FROM citekey_reservations WHERE citekey = ?").pluck().get(key) as string | null | undefined) === itemKey;
 
 interface Keyless { key: string; title: string; year: number | null; venue: string | null; creators: string }
 
@@ -91,10 +143,11 @@ interface Keyless { key: string; title: string; year: number | null; venue: stri
 export function keylessPapers(s: Stores): (Keyless & { proposed: string | null })[] {
   const rows = s.db.prepare(`SELECT key, title, year, venue, creators FROM items WHERE trashed = 0 AND (citekey IS NULL OR trim(citekey) = '')
     ORDER BY title COLLATE NOCASE`).all() as Keyless[];
-  const also = new Set<string>();
+  // One set for the whole list, each proposal added as it is made: proposals are unique within the list too.
+  const taken = keysTaken(s);
   return rows.map((r) => {
-    const proposed = mintCitekey(s, cslOfItem(r), also);
-    if (proposed) also.add(proposed);
+    const proposed = mintCitekey(s, cslOfItem(s, r), taken);
+    if (proposed) taken.add(proposed.toLowerCase());
     return { ...r, proposed };
   });
 }
@@ -117,15 +170,21 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
     if (!row) problems.push(`${key}: not in the library`);
     else if (row.citekey?.trim()) problems.push(`${key}: has ${row.citekey} already`);
     else if (!CITEKEY_SHAPE.test(want)) problems.push(`${key}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
-    else if (taken.has(want.toLowerCase())) problems.push(`${key}: ${want} is taken`);
+    else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${key}: ${want} is taken`);
     else {
+      // Held before any call is made (all in this synchronous pass), so a filing or another press can't take it meanwhile.
       taken.add(want.toLowerCase());
+      reserveCitekey(s, want, key);
       calls.push(citekeyCall(want, key));
     }
   }
   const done = calls.length ? await callEach(s, calls) : [];
   const ok = done.filter((d) => d.ok);
-  for (const d of done.filter((d) => !d.ok)) problems.push(`${d.call.arguments.item_key}: ${d.error}`);
+  for (const d of done.filter((d) => !d.ok)) {
+    // Refused: not written, so free again. Cut off: it may be written, so held until the index says or it lapses.
+    if (d.refused) releaseCitekey(s, (d.call.arguments.fields as { citation_key: string }).citation_key);
+    problems.push(`${d.call.arguments.item_key}: ${d.error}`);
+  }
   const message = [
     ok.length ? `Wrote ${ok.length} citekey${ok.length === 1 ? "" : "s"} to Zotero; they show here after the sync that has started.` : "No citekey written.",
     problems.length ? `Left out: ${problems.join("; ")}.` : "",
