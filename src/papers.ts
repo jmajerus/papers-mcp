@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { type LabelRange, type TextQuality, damagedSpellings, labelStyle } from "@jmajerus/pdf-text";
+import { reanchorAnchors } from "./anchors.js";
 import type { Config } from "./config.js";
 import { type DB, getMeta, now } from "./db.js";
 import { filePath, relabel } from "./indexer.js";
@@ -292,6 +293,8 @@ export function pinPageLabels(s: Stores, args: PinArgs, by?: string) {
       .run(key, file.md5, JSON.stringify(sorted), by ?? null, now());
   }
   const source = relabel(s.db, s.data, key);
+  // Quotes on this PDF now cite the new labels.
+  reanchorAnchors(s.db, s.data);
   const label = (i: number) => s.db.prepare("SELECT label FROM pages WHERE attachment_key = ? AND page_index = ?").pluck().get(key, i) as string | null;
   return { paper: item.key, citekey: item.citekey, attachment: key, label_source: source, first_page_label: label(0), last_page_label: label(file.page_count - 1) };
 }

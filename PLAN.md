@@ -213,7 +213,11 @@ Paperless.
 4. **Paperless.** The tagged-document pull, the OCR path, the confirm step
    for scans with no DOI.
 5. **Quotes.** quote-mcp verification against papers, and select-to-save in
-   the Reader.
+   the Reader. Shapes agreed with quote-mcp (2026-12-06), after corpus-mcp's:
+   papers-mcp serves `POST /api/verify`, the anchor endpoints and their change
+   feed, and `GET /api/papers/items`, which quote-mcp mirrors to send a Zotero
+   item's quotes here (built first). quote-mcp then serves a paper's quotes
+   for the Reader (`GET /api/papers/quotes?item=`) and saves a selection.
 6. **Calibre migration** (decided 2026-12-06: papers have one home). Every
    paper now in Calibre moves to Zotero and papers-mcp:
    1. *Inventory* (corpus-mcp): mark the Calibre records that look like

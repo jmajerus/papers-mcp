@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRACTOR_VERSION, type LabelPage, type LabelRange, chunkPage, sectionPaths, textQuality } from "@jmajerus/pdf-text";
@@ -24,6 +25,8 @@ export interface IndexResult { indexed: number; missing: number; failed: number;
 interface FileRow { attachment_key: string; md5: string | null; status: string; extractor_version: number | null; checked_at: string }
 
 export const filePath = (filesDir: string, key: string) => join(filesDir, `${key}.pdf`);
+
+export const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function pending(row: FileRow | undefined, pdf: PaperPdf): boolean {
   if (!row) return true;
@@ -80,11 +83,11 @@ async function indexOne(db: DB, data: DB, config: Config, webdav: WebDavConfig, 
       for (const text of chunkPage(p.paragraphs)) passage.run(text, pdf.key, p.index);
     }
     for (const o of doc.outline) outline.run(pdf.key, o.ord, o.level, o.title, o.path, o.startPage);
-    db.prepare(`INSERT OR REPLACE INTO files (attachment_key, md5, status, error, bytes, extractor_version, page_count, label_source, numbering, quality, checked_at, indexed_at)
-      VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    db.prepare(`INSERT OR REPLACE INTO files (attachment_key, md5, status, error, bytes, extractor_version, page_count, label_source, numbering, quality, checked_at, indexed_at, sha256)
+      VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       pdf.key, pdf.md5, status, bytes.length, EXTRACTOR_VERSION, doc.pages.length, decision.source,
       JSON.stringify({ inferred: decision.inferred, zotero_pages: decision.zotero_pages, notes: decision.notes }),
-      JSON.stringify(textQuality(labelPages)), now(), now());
+      JSON.stringify(textQuality(labelPages)), now(), now(), sha256(bytes));
   })();
   return status;
 }
@@ -94,7 +97,7 @@ function recordProblem(db: DB, pdf: PaperPdf, status: "missing" | "failed", erro
     forget(db, pdf.key);
     db.prepare(`INSERT INTO files (attachment_key, md5, status, error, checked_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (attachment_key) DO UPDATE SET md5 = excluded.md5, status = excluded.status, error = excluded.error, checked_at = excluded.checked_at,
-        page_count = NULL, label_source = NULL, numbering = NULL, quality = NULL, indexed_at = NULL`).run(pdf.key, pdf.md5, status, error, now());
+        page_count = NULL, label_source = NULL, numbering = NULL, quality = NULL, indexed_at = NULL, sha256 = NULL`).run(pdf.key, pdf.md5, status, error, now());
   })();
 }
 
@@ -111,6 +114,11 @@ export async function indexPapers(db: DB, data: DB, config: Config, log: (text: 
     })();
     rmSync(filePath(config.filesDir, key), { force: true });
     result.removed++;
+  }
+  // Files indexed before their SHA-256 was kept: from the copy kept for render_page, which is the file indexed.
+  for (const key of db.prepare("SELECT attachment_key FROM files WHERE page_count IS NOT NULL AND sha256 IS NULL").pluck().all() as string[]) {
+    const path = filePath(config.filesDir, key);
+    if (existsSync(path)) db.prepare("UPDATE files SET sha256 = ? WHERE attachment_key = ?").run(sha256(new Uint8Array(readFileSync(path))), key);
   }
   if (!config.webdav) {
     if (pdfs.length) result.errors.push("PAPERS_WEBDAV_URL, PAPERS_WEBDAV_USERNAME, and PAPERS_WEBDAV_PASSWORD are not all set, so no file can be read.");

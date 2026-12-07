@@ -7,8 +7,9 @@ import Database from "better-sqlite3";
  * - the index (PAPERS_DB): Zotero's paper items and their PDF attachments, as synced (src/zotero.ts); each
  *   file's state (src/indexer.ts); and its pages, outline, and search passages. Deleting it loses nothing:
  *   the next refresh rebuilds it from Zotero and the WebDAV files.
- * - data.db (PAPERS_DATA_DB): pinned page labels, which a person or agent checked against the printed page, and
- *   the intake queue's decisions. It can't be rebuilt, so it is what the backup keeps.
+ * - data.db (PAPERS_DATA_DB): pinned page labels, which a person or agent checked against the printed page, the
+ *   intake queue's decisions, and quote-mcp's anchors with their numbered changes (src/anchors.ts). It can't be
+ *   rebuilt, so it is what the backup keeps.
  */
 
 export type DB = Database.Database;
@@ -16,8 +17,8 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 3;
-export const DATA_SCHEMA = 2;
+export const INDEX_SCHEMA = 4;
+export const DATA_SCHEMA = 3;
 
 const INDEX = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,7 +44,9 @@ CREATE TABLE IF NOT EXISTS files (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, status TEXT NOT NULL, error TEXT, bytes INTEGER,
   extractor_version INTEGER, page_count INTEGER,
   -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, or file (file positions).
-  label_source TEXT, numbering TEXT, quality TEXT, checked_at TEXT NOT NULL, indexed_at TEXT
+  label_source TEXT, numbering TEXT, quality TEXT, checked_at TEXT NOT NULL, indexed_at TEXT,
+  -- The indexed file's SHA-256, which anchors name it by (Zotero's md5 says when it changed).
+  sha256 TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pages (
@@ -81,20 +84,44 @@ CREATE TABLE IF NOT EXISTS intake (
   ident TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, title TEXT, doi TEXT, item_key TEXT, detail TEXT,
   updated_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+-- Where a quote-mcp quote is in a paper's PDF (src/anchors.ts): pages are 0-based indices into the stored pages,
+-- offsets into each page's text. status: verified, or orphaned (its words aren't in the file any more).
+CREATE TABLE IF NOT EXISTS anchors (
+  quote_id INTEGER PRIMARY KEY, library TEXT NOT NULL, item_key TEXT NOT NULL, attachment_key TEXT NOT NULL, sha256 TEXT,
+  start_page INTEGER NOT NULL, start_offset INTEGER NOT NULL, end_page INTEGER NOT NULL, end_offset INTEGER NOT NULL,
+  page_label TEXT, end_page_label TEXT, section TEXT, prefix TEXT NOT NULL, suffix TEXT NOT NULL, text TEXT NOT NULL, reading TEXT,
+  status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS anchors_item ON anchors (item_key);
+-- Every change to an anchor, numbered, for quote-mcp to follow (GET /api/anchors/changes).
+-- kind: stored, replaced, reanchored, orphaned, found, deleted.
+CREATE TABLE IF NOT EXISTS anchor_changes (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, quote_id INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT, anchor TEXT, at TEXT NOT NULL
+);
 `;
 
-function open(path: string, schema: string, version: number): DB {
+/** Columns added to tables an older schema made, which CREATE TABLE IF NOT EXISTS leaves as they were. */
+const ADDED: Record<string, [table: string, column: string, type: string][]> = {
+  index: [["files", "sha256", "TEXT"]],
+};
+
+function open(path: string, schema: string, version: number, added: [string, string, string][] = []): DB {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
   const found = Number(db.pragma("user_version", { simple: true }));
   if (found > version) throw new Error(`${path} has schema ${found}; this build knows ${version}.`);
+  for (const [table, column, type] of added) {
+    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+    const has = exists && (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).pluck().all() as string[]).includes(column);
+    if (exists && !has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   db.exec(schema);
   db.pragma(`user_version = ${version}`);
   return db;
 }
 
-export const openIndex = (path: string): DB => open(path, INDEX, INDEX_SCHEMA);
+export const openIndex = (path: string): DB => open(path, INDEX, INDEX_SCHEMA, ADDED.index);
 export const openData = (path: string): DB => open(path, DATA, DATA_SCHEMA);
 
 export function getMeta(db: DB, key: string): string | undefined {
