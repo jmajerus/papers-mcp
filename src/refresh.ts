@@ -7,8 +7,24 @@ import { type IndexResult, indexPapers } from "./indexer.js";
 import type { Stores } from "./papers.js";
 import { type SyncResult, syncCollections, syncZotero } from "./zotero.js";
 
-/** One refresh: sync from Zotero, then index what changed. Errors are recorded for status, not thrown. */
-export async function refresh(s: Stores, log: (text: string) => void = () => {}): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
+/**
+ * One refresh: sync from Zotero, then index what changed. Errors are recorded for status, not thrown. Each run is
+ * kept in refresh_runs for the admin's sync log; trigger says what started it (timer, button, filing, api, cli).
+ */
+export async function refresh(s: Stores, log: (text: string) => void = () => {}, trigger = "timer"): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
+  const started = Date.now();
+  const lines: string[] = [];
+  const out = await refreshSteps(s, (text) => { lines.push(text.trimEnd()); log(text); });
+  try {
+    s.db.prepare(`INSERT INTO refresh_runs (trigger, started_at, finished_at, ms, fetched, removed, indexed, failed, error, log)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(trigger, new Date(started).toISOString(), now(), Date.now() - started, out.sync?.fetched ?? null,
+      out.sync?.removed ?? null, out.index?.indexed ?? null, out.index?.failed ?? null, out.error ?? null, lines.join("\n").slice(0, 20_000));
+    s.db.prepare("DELETE FROM refresh_runs WHERE id <= (SELECT MAX(id) - 500 FROM refresh_runs)").run();
+  } catch { /* The log is a convenience: a refresh never fails for it. */ }
+  return out;
+}
+
+async function refreshSteps(s: Stores, log: (text: string) => void): Promise<{ sync?: SyncResult; index?: IndexResult; error?: string }> {
   const out: { sync?: SyncResult; index?: IndexResult; error?: string } = {};
   try {
     out.sync = await syncZotero(s.db, s.config.zotero);
@@ -82,9 +98,9 @@ export async function refreshMirror(apiBase: string): Promise<string | null> {
 }
 
 /** Refreshes now and every `seconds` (0: only now), never two at once. */
-export function startRefresh(s: Stores, seconds: number, log: (text: string) => void): { now: () => Promise<void>; stop: () => void } {
+export function startRefresh(s: Stores, seconds: number, log: (text: string) => void): { now: (trigger?: string) => Promise<void>; stop: () => void } {
   let running: Promise<void> | null = null;
-  const run = () => (running ??= refresh(s, log).then(() => undefined).finally(() => { running = null; }));
+  const run = (trigger = "timer") => (running ??= refresh(s, log, trigger).then(() => undefined).finally(() => { running = null; }));
   void run();
   const timer = seconds > 0 ? setInterval(() => void run(), seconds * 1000) : null;
   timer?.unref();

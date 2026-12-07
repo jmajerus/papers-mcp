@@ -1,0 +1,129 @@
+import type http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../src/config.js";
+import { openData, openIndex } from "../src/db.js";
+import type { Stores } from "../src/papers.js";
+import { refresh } from "../src/refresh.js";
+import { serveHttp } from "../src/server.js";
+import { adminPapers } from "../src/web/admin.js";
+import { adminChanges, adminSyncLog } from "../src/web/history.js";
+import { adminCitekeys, adminCollections, adminHealth, adminJournals } from "../src/web/library.js";
+import { adminQuotes } from "../src/web/quotes.js";
+
+/** The admin's tabs: journals, collections, citekeys, library health, quotes, changes, the sync log, and about. */
+
+let s: Stores;
+const c = { publicLevel: "none" };
+const servers: http.Server[] = [];
+const today = new Date().toISOString();
+
+function putItem(key: string, d: Record<string, unknown>, pdf?: { status?: string; labels?: string; sha?: string }) {
+  const data = { key, itemType: "journalArticle", dateAdded: today, dateModified: today, ...d };
+  s.db.prepare(`INSERT INTO items (key, version, item_type, title, creators, year, venue, doi, citekey, data) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(key, data.itemType, d.title, JSON.stringify(d.creators ?? [{ name: "Doe, Ann" }]), d.year ?? null, d.venue ?? null, d.DOI ?? null, d.citekey ?? null, JSON.stringify(data));
+  if (pdf) {
+    s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode) VALUES (?, 1, ?, 'application/pdf', 'imported_file')").run(`P${key}`, key);
+    s.db.prepare("INSERT INTO files (attachment_key, status, page_count, label_source, checked_at, indexed_at, sha256) VALUES (?, ?, 3, ?, ?, ?, ?)")
+      .run(`P${key}`, pdf.status ?? "indexed", pdf.labels ?? "pdf", today, (pdf.status ?? "indexed") === "indexed" ? today : null, pdf.sha ?? null);
+  }
+}
+
+beforeAll(() => {
+  s = { db: openIndex(":memory:"), data: openData(":memory:"), config: loadConfig({ PAPERS_QUOTE_MCP_URL: "off", PAPERS_CORPUS_URL: "off", PAPERS_UPLOAD_DIR: "off", PAPERS_HOLDINGS_URL: "off", PAPERS_ZOTERO_MCP_URL: "off" }) };
+  putItem("A1", { title: "Work and Meaning", venue: "Journal of Work", year: 2021, DOI: "10.1/a", citekey: "doe2021work", collections: ["C1"] }, { sha: "same" });
+  putItem("A2", { title: "Meaning at Work Again", venue: "journal of work ", year: 2019, DOI: "10.1/b", citekey: "doe2019meaning", collections: ["C2"] }, { labels: "file", sha: "same" });
+  putItem("A3", { title: "Work and Meaning", venue: "Social Forces", year: 2010, DOI: "10.1/A", citekey: "doe2021work" }, { status: "failed" });
+  putItem("A4", { title: "Untitled Notes Without Much", creators: [] });
+  s.db.prepare("INSERT INTO collections (key, name, parent_key) VALUES ('C1', 'Work', NULL), ('C2', 'Meaning', 'C1')").run();
+  s.data.prepare(`INSERT INTO anchors (quote_id, library, item_key, attachment_key, start_page, start_offset, end_page, end_offset, page_label, prefix, suffix, text, status, created_at, updated_at)
+    VALUES (7, 'users/1', 'A1', 'PA1', 1, 0, 1, 10, '348', '', '', 'meaning is made at work', 'verified', ?, ?), (8, 'users/1', 'A2', 'PA2', 0, 0, 0, 5, NULL, '', '', 'gone words', 'orphaned', ?, ?)`).run(today, today, today, today);
+  s.data.prepare("INSERT INTO anchor_changes (quote_id, kind, status, at) VALUES (8, 'orphaned', 'orphaned', ?)").run(today);
+});
+
+afterAll(async () => {
+  for (const server of servers) await new Promise((r) => server.close(r));
+});
+
+describe("journals", () => {
+  it("counts a journal once whatever its case or spacing, and links to its papers", () => {
+    const html = adminJournals(s, c, new URLSearchParams());
+    expect(html).toContain(">Journal of Work</a>");
+    expect(html).toContain("Also written: journal of work  (1)");
+    expect(html).toMatch(/Journal of Work<\/a>.*?<td class="num">2<\/td>/s);
+    expect(html).toContain("venue=Journal+of+Work");
+  });
+
+  it("filters, sorts, and groups the papers list by journal", () => {
+    const filtered = adminPapers(s, c, new URLSearchParams({ show: "all", venue: "JOURNAL OF WORK" }));
+    expect(filtered).toContain("doe2021work");
+    expect(filtered).toContain("doe2019meaning");
+    expect(filtered).not.toContain("Social Forces</td>");
+    const grouped = adminPapers(s, c, new URLSearchParams({ show: "all", group: "journal", sort: "year" }));
+    expect(grouped.indexOf("Journal of Work</a> <span class=\"count\">2")).toBeGreaterThan(-1);
+    expect(grouped.indexOf("doe2021work")).toBeLessThan(grouped.indexOf("doe2019meaning"));
+    expect(grouped).toContain("No journal");
+  });
+});
+
+describe("the library", () => {
+  it("shows collections as a tree with counts", () => {
+    const html = adminCollections(s, c);
+    expect(html.indexOf(">Work</a>")).toBeLessThan(html.indexOf(">Meaning</a>"));
+    expect(html).toContain("padding-left:32px");
+  });
+
+  it("lists citekeys two papers share and papers without one", () => {
+    const html = adminCitekeys(s, c);
+    expect(html).toMatch(/Used by more than one paper <span class="count">1/);
+    expect(html).toMatch(/Without a citekey <span class="count">1/);
+  });
+
+  it("finds what needs fixing", () => {
+    const html = adminHealth(s, c);
+    for (const heading of ["Not indexed", "Page labels are file positions", "No year", "No authors", "Same DOI", "Same title", "Same PDF"]) {
+      expect(html).toMatch(new RegExp(`${heading}</strong> <span class="count">[1-9]`));
+    }
+  });
+});
+
+describe("quotes and history", () => {
+  it("lists quotes, orphaned first, each opening the Reader at its page", () => {
+    const html = adminQuotes(s, c, new URLSearchParams());
+    expect(html.indexOf('href="/admin/quotes/8"')).toBeLessThan(html.indexOf('href="/admin/quotes/7"'));
+    expect(html).toContain("/admin/papers/PA1/read?page=2");
+    expect(adminQuotes(s, c, new URLSearchParams({ status: "verified" }))).not.toContain('href="/admin/quotes/8"');
+  });
+
+  it("shows what changed, by kind", () => {
+    const html = adminChanges(s, c, new URLSearchParams());
+    for (const kind of ["Added in Zotero", "PDF indexed", "Quote"]) expect(html).toContain(`<td>${kind}</td>`);
+    expect(adminChanges(s, c, new URLSearchParams({ kind: "quote" }))).not.toContain("<td>PDF indexed</td>");
+  });
+
+  it("logs each refresh with what started it", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
+    await refresh({ ...s, config: { ...s.config, zotero: { ...s.config.zotero, apiBase: "http://127.0.0.1:9/zotero" }, webdav: null } }, () => {}, "button");
+    const html = adminSyncLog(s, c, new URLSearchParams());
+    expect(html).toContain("Sync button");
+    expect(html).toContain("bad-text");
+    expect(adminSyncLog(s, c, new URLSearchParams({ errors: "1" }))).toContain("Sync button");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("every tab", () => {
+  it("answers on the LAN", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const path of ["/admin", "/admin/papers", "/admin/journals", "/admin/collections", "/admin/upload", "/admin/intake", "/admin/health", "/admin/quotes", "/admin/citekeys", "/admin/changes", "/admin/sync", "/admin/about"]) {
+      const res = await fetch(`${base}${path}`);
+      expect(res.status, path).toBe(200);
+      expect(await res.text(), path).toContain('aria-current="page"');
+    }
+    const about = await (await fetch(`${base}/admin/about`)).text();
+    expect(about).toContain("PAPERS_ZOTERO_MCP_URL");
+    expect(about).toContain("Passwords and keys are never shown");
+  });
+});

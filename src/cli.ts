@@ -32,7 +32,7 @@ function stores(): Stores {
 async function indexCommand(again: boolean) {
   const s = stores();
   if (again) s.db.prepare("UPDATE files SET extractor_version = -1").run();
-  const r = await refresh(s, say);
+  const r = await refresh(s, say, "cli");
   stopPdfWorkers();
   for (const e of r.index?.errors ?? []) console.log(`Error: ${e}`);
   if (r.error || r.index?.failed) process.exitCode = 1;

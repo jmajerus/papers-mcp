@@ -1,0 +1,42 @@
+import type { Stores } from "../papers.js";
+import { type AdminContext, page } from "./admin.js";
+import { esc, num } from "./layout.js";
+
+/**
+ * /admin/quotes: every quote-mcp quote anchored in a paper here (src/anchors.ts), orphaned ones first: their words
+ * aren't in the paper's PDF any more, so quote-mcp can't show where they are. Each opens the Reader at its page,
+ * and its quote in quote-mcp's admin (/admin/quotes/<id> redirects there). Read-only: quotes are edited in quote-mcp.
+ */
+
+interface Anchor { quote_id: number; item_key: string; attachment_key: string; start_page: number; page_label: string | null; end_page_label: string | null; section: string | null; text: string; status: string; updated_at: string }
+
+const option = (value: string, label: string, selected: boolean) => `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
+
+export function adminQuotes(s: Stores, c: AdminContext, params: URLSearchParams): string {
+  const status = ["verified", "orphaned"].includes(params.get("status") ?? "") ? params.get("status")! : "";
+  const q = (params.get("q") ?? "").trim().slice(0, 200);
+  const paper = (params.get("paper") ?? "").trim().slice(0, 40);
+  const all = s.data.prepare(`SELECT quote_id, item_key, attachment_key, start_page, page_label, end_page_label, section, text, status, updated_at FROM anchors
+    ORDER BY status = 'orphaned' DESC, updated_at DESC`).all() as Anchor[];
+  const items = new Map((s.db.prepare("SELECT key, citekey, title, year, venue FROM items").all() as { key: string; citekey: string | null; title: string; year: number | null; venue: string | null }[]).map((i) => [i.key, i]));
+  const list = all.filter((a) => (!status || a.status === status) && (!paper || a.item_key === paper)
+    && (!q || a.text.toLowerCase().includes(q.toLowerCase()) || (items.get(a.item_key)?.title ?? "").toLowerCase().includes(q.toLowerCase())));
+  const orphaned = all.filter((a) => a.status === "orphaned").length;
+  const papers = new Set(all.map((a) => a.item_key)).size;
+  const keep = (extra: Record<string, string>) => `/admin/quotes?${esc(new URLSearchParams({ ...(status ? { status } : {}), ...(q ? { q } : {}), ...extra }).toString())}`;
+  const body = `<h1>Quotes</h1><p class="sub">${num(all.length)} quotes from quote-mcp anchored in ${num(papers)} papers; ${num(orphaned)} orphaned (their words aren't in the paper's PDF any more).
+Quotes are saved from the Reader or with quote-mcp's add_quote, and edited in quote-mcp.</p>
+<form class="filters" method="get"><input type="search" name="q" value="${esc(q)}" placeholder="Words in the quote or the paper's title" aria-label="Search">
+<select name="status" aria-label="State">${option("", "Every quote", !status)}${option("orphaned", "Orphaned", status === "orphaned")}${option("verified", "Found in the PDF", status === "verified")}</select>
+${paper ? `<input type="hidden" name="paper" value="${esc(paper)}">` : ""}<button>Show</button>${paper ? ` <a href="${keep({})}">Every paper</a>` : ""}</form>
+${list.length ? `<div class="scroll"><table><thead><tr><th>Quote</th><th>Paper</th><th>Page</th><th>Words</th><th>State</th></tr></thead><tbody>${list.slice(0, 1000).map((a) => {
+    const item = items.get(a.item_key);
+    const pages = a.page_label ? `p. ${esc(a.page_label)}${a.end_page_label && a.end_page_label !== a.page_label ? `–${esc(a.end_page_label)}` : ""}` : "";
+    return `<tr><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
+<td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}"><code>${esc(item?.citekey ?? a.item_key)}</code></a><div class="note">${esc(item?.title ?? "not in the index")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
+<td style="white-space:nowrap"><a href="/admin/papers/${esc(encodeURIComponent(a.attachment_key))}/read?page=${a.start_page + 1}">${pages || `file p. ${a.start_page + 1}`}</a>${a.section ? `<div class="note">${esc(a.section)}</div>` : ""}</td>
+<td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”</td>
+<td>${a.status === "orphaned" ? '<span class="badge bad">orphaned</span>' : '<span class="badge good">found</span>'}<div class="note">${esc(a.updated_at.slice(0, 10))}</div></td></tr>`;
+  }).join("")}</tbody></table></div>` : '<p class="empty">No quotes match.</p>'}`;
+  return page(c, "Quotes", "/admin/quotes", body);
+}
