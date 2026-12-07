@@ -4,7 +4,7 @@ import { z } from "zod";
 import { filePaper, identifyPaper, intakeWorklist } from "./intake.js";
 import { ToolError, type Stores, citePassage, paperOutline, papersStatus, pinPageLabels, readPaper, renderPaperPage, searchPapers } from "./papers.js";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 const INSTRUCTIONS = `Search, read, and cite the scholarly papers in the Zotero library (journal articles, conference papers, reports, preprints, theses, book chapters) by the text of their PDFs. Books are corpus-mcp's.
 A paper is its Zotero item: every tool takes its item key, its citekey (with or without @), or zotero:<library>/<key>.

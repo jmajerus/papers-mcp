@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
  *   PAPERS_WEBDAV_USERNAME    papers (the read-only login)
  *   PAPERS_WEBDAV_PASSWORD
  *   PAPERS_HOLDINGS_URL       holdings-mcp, for CSL JSON (http://holdings-mcp.localdomain:8000)
+ *   PAPERS_QUOTE_MCP_URL      quote-mcp, for the Reader's quotes (http://quote-mcp.localdomain:8000; off turns them off)
  *   PAPERS_STAGING_COLLECTION where filed papers go in Zotero (Papers MCP/Staging)
  *   PAPERS_CONTACT_EMAIL      optional: sent to Crossref and OpenAlex as mailto, and enables Unpaywall, which needs one
  *   PAPERS_HOST, PAPERS_PORT  where serve listens (0.0.0.0:8000)
@@ -53,6 +54,8 @@ export interface Config {
   zotero: { apiBase: string; library: string; apiKey?: string };
   webdav: { url: string; username: string; password: string } | null;
   holdingsUrl: string | null;
+  /** quote-mcp on the LAN, where the Reader's quotes are kept; null when off. */
+  quoteMcpUrl: string | null;
   stagingCollection: string;
   contactEmail?: string;
   host: string;
@@ -68,6 +71,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const username = value(env, "PAPERS_WEBDAV_USERNAME");
   const password = value(env, "PAPERS_WEBDAV_PASSWORD");
   const holdings = value(env, "PAPERS_HOLDINGS_URL") ?? "http://holdings-mcp.localdomain:8000";
+  const quoteMcp = value(env, "PAPERS_QUOTE_MCP_URL") ?? "http://quote-mcp.localdomain:8000";
   return {
     dbPath: value(env, "PAPERS_DB") ?? "data/papers.db",
     dataDbPath: value(env, "PAPERS_DATA_DB") ?? "data/data.db",
@@ -79,6 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     webdav: webdavUrl && username && password ? { url: webdavUrl.replace(/\/?$/, "/"), username, password } : null,
     holdingsUrl: holdings.toLowerCase() === "off" ? null : holdings.replace(/\/$/, ""),
+    quoteMcpUrl: quoteMcp.toLowerCase() === "off" ? null : quoteMcp.replace(/\/+$/, ""),
     stagingCollection: value(env, "PAPERS_STAGING_COLLECTION") ?? "Papers MCP/Staging",
     contactEmail: value(env, "PAPERS_CONTACT_EMAIL"),
     host: value(env, "PAPERS_HOST") ?? "0.0.0.0",

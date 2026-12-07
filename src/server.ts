@@ -12,7 +12,8 @@ import { refreshMirror } from "./refresh.js";
 import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, type AdminContext } from "./web/admin.js";
 import { FAVICON } from "./web/layout.js";
-import { READER_CSP, adminPaper, readerPage, readerPages } from "./web/reading.js";
+import { QuoteMcpError, saveReaderQuote } from "./quoteMcp.js";
+import { READER_CSP, adminPaper, readerPage, readerPages, readerTarget } from "./web/reading.js";
 import { type Stores, papersFeed, papersStatus } from "./papers.js";
 
 /**
@@ -27,6 +28,8 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
+ *   POST /admin/papers/<pdf>/quotes  the Reader's save, to quote-mcp (src/quoteMcp.ts)
+ *   GET /admin/quotes/<id>      redirects to the quote in quote-mcp's admin
  * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
  */
 
@@ -98,6 +101,24 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         if (mirror) console.error(`Sync now: ${mirror}`);
         await options.refreshNow();
         return void res.writeHead(303, { location: `/admin?synced=${mirror ? "mirror_failed" : "1"}` }).end();
+      }
+      const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes$/);
+      if (save) {
+        if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST a quote." }));
+        // Only from the Reader's own page, as JSON.
+        if (!sameOrigin(req)) return void res.writeHead(403, json).end(JSON.stringify({ error: "Save from the Reader." }));
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return void res.writeHead(415, json).end(JSON.stringify({ error: "Send JSON." }));
+        const answer = await saveQuote(s, decodeURIComponent(save[1]), await readJson(req), ("email" in who && who.email) || "LAN");
+        return void res.writeHead(answer.status, json).end(JSON.stringify(answer.body));
+      }
+      const quote = url.pathname.match(/^\/admin\/quotes\/(\d+)$/);
+      if (quote) {
+        if (!s.config.quoteMcpUrl) return void res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Quotes are kept in quote-mcp, which isn't set up here (PAPERS_QUOTE_MCP_URL).");
+        // quote-mcp's admin, on this request's host with quote-mcp's name when it came through the tunnel.
+        const host = String(req.headers.host ?? "");
+        const scheme = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim() || "http";
+        const base = /^papers-mcp\.(?!localdomain)/.test(host) ? `${scheme}://${host.replace(/^papers-mcp/, "quote-mcp")}` : s.config.quoteMcpUrl;
+        return void res.writeHead(302, { location: `${base}/admin/quotes/${quote[1]}` }).end();
       }
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) {
         if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
@@ -187,6 +208,27 @@ async function quoteApi(s: Stores, req: http.IncomingMessage, url: URL): Promise
   return null;
 }
 
+/** The Reader's save: the selection, checked and saved by quote-mcp as the person signed in. */
+async function saveQuote(s: Stores, id: string, body: unknown, by: string): Promise<ApiAnswer> {
+  if (!s.config.quoteMcpUrl) return { status: 503, body: { saved: false, reason: "Saving quotes needs quote-mcp (PAPERS_QUOTE_MCP_URL)." } };
+  const target = readerTarget(s, id);
+  if (!target || target.redirect) return { status: 404, body: { saved: false, reason: "No indexed PDF here." } };
+  const b = (typeof body === "object" && body !== null ? body : {}) as { text?: unknown; page?: unknown; comment?: unknown; tags?: unknown; request_id?: unknown };
+  if (typeof b.text !== "string" || !b.text.trim()) return { status: 400, body: { saved: false, reason: "Send the text to save." } };
+  try {
+    return {
+      status: 200,
+      body: await saveReaderQuote(s, s.config.quoteMcpUrl, target.item.key, {
+        text: b.text, ...(Number.isInteger(b.page) ? { page: b.page as number } : {}), ...(typeof b.comment === "string" && b.comment ? { comment: b.comment } : {}),
+        ...(Array.isArray(b.tags) ? { tags: b.tags.map(String) } : {}), ...(typeof b.request_id === "string" ? { request_id: b.request_id } : {}),
+      }, by),
+    };
+  } catch (error) {
+    if (error instanceof QuoteMcpError) return { status: 502, body: { saved: false, reason: error.message } };
+    throw error;
+  }
+}
+
 const isBad = (b: unknown) => typeof b === "object" && b !== null && "__bad" in b;
 
 /** Whether a request came from this server's own pages, by Sec-Fetch-Site, else by Origin against Host. */
@@ -226,7 +268,7 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   if (!paper) return null;
   const [, id, view] = paper;
   if (view === "pages") {
-    const pages = readerPages(s, id, url.searchParams);
+    const pages = await readerPages(s, id, url.searchParams);
     return pages ? { json: pages } : { missing: "No indexed PDF here." };
   }
   if (view === "read") {

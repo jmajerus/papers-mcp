@@ -42,7 +42,7 @@ beforeAll(() => {
     db: openIndex(":memory:"), data: openData(":memory:"),
     config: loadConfig({
       PAPERS_PUBLIC: "catalogue", PAPERS_PUBLIC_TITLE: "Test Papers", PAPERS_PUBLIC_URL: "https://papers.example", PAPERS_PUBLIC_DB: join(dir, "public.db"),
-      PAPERS_PUBLIC_HOLDINGS: "https://holdings.example",
+      PAPERS_PUBLIC_HOLDINGS: "https://holdings.example", PAPERS_QUOTE_MCP_URL: "off",
     }),
   };
   putItem("AAAA1111", {
@@ -204,7 +204,7 @@ describe("reading", () => {
     expect(adminPaper(s, c, "NOPE0000")).toBeNull();
   });
 
-  it("open the Reader on a PDF, from a paper's key too, and serve its pages", () => {
+  it("open the Reader on a PDF, from a paper's key too, and serve its pages", async () => {
     const page = readerPage(s, c, "PAAAA1111");
     expect("html" in page && page.html).toContain('id="rd-pages"');
     expect("html" in page && page.html).toContain("<script>");
@@ -212,12 +212,13 @@ describe("reading", () => {
     expect(readerPage(s, c, "BBBB2222")).toHaveProperty("missing");
     expect(READER_CSP).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'; connect-src 'self'/);
 
-    const pages = readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=4"))!;
-    expect(pages).toMatchObject({ title: "Overqualification <and> Work", authors: ["Doe, Ann"], page_count: 1, page_kind: "page", start: 1, end: 1, quotes: [] });
+    const pages = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=4")))!;
+    expect(pages).toMatchObject({ title: "Overqualification <and> Work", authors: ["Doe, Ann"], page_count: 1, page_kind: "page", start: 1, end: 1, quotes: [],
+      quotes_error: expect.stringContaining("PAPERS_QUOTE_MCP_URL") });
     expect(pages.pages).toEqual([{ page: 1, label: "1", section: null, text: SECRET }]);
     expect(pages.outline).toEqual([{ level: 0, title: "Results", page: 1 }]);
-    expect(readerPages(s, "PAAAA1111", new URLSearchParams("start=99"))!.start).toBe(1);
-    expect(readerPages(s, "AAAA1111", new URLSearchParams())).toBeNull();
+    expect((await readerPages(s, "PAAAA1111", new URLSearchParams("start=99")))!.start).toBe(1);
+    expect(await readerPages(s, "AAAA1111", new URLSearchParams())).toBeNull();
   });
 
   it("serve them on the main port, with the Reader's script allowed by hash and nothing through the tunnel without sign-in", async () => {
