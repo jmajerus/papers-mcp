@@ -1,7 +1,7 @@
 import { calibreWorklist, fileCalibrePapers } from "../calibre.js";
 import type { Stores } from "../papers.js";
 import { fileUploads, scanUploads, uploadIdent, uploadWorklist } from "../uploads.js";
-import { type Sent, sendPrepared } from "../zoteroMcp.js";
+import { type Sent, markSent, sendPrepared } from "../zoteroMcp.js";
 import { esc, num, scriptHash } from "./layout.js";
 
 /**
@@ -15,7 +15,7 @@ import { esc, num, scriptHash } from "./layout.js";
  */
 
 type Candidate = { doi: string | null; title: string; year: string | number | null; authors?: string[]; venue?: string | null };
-type Filing = { record_title: string | null; doi: string | null; paper: string | null; does: string; error?: string };
+type Filing = { record_title: string | null; doi: string | null; paper: string | null; does: string; next?: string | null; error?: string };
 
 const ago = (iso: string | null) => {
   if (!iso) return "never";
@@ -32,6 +32,11 @@ function choices(name: string, list: Candidate[]): string {
 }
 
 function filingCell(f: Filing): string {
+  if (f.does === "sending") return "Being filed now, by another press.";
+  if (f.does === "stalled") {
+    return `<span class="bad-text">Cut off mid-send${f.error ? `: ${esc(f.error)}` : ""}.</span> Zotero may have its last call already.
+<div class="note">Check Zotero${f.paper ? ` (item <code>${esc(f.paper)}</code>)` : ` (Papers MCP/Staging, by its title${f.doi ? ` or DOI ${doiLink(f.doi)}` : ""})`}${f.next ? `: if it has what <code>${esc(f.next)}</code> does, Mark as sent; if not, Retry` : ": then Retry, or Mark as sent"}.</div>`;
+  }
   if (f.does === "sent") return `Sent to Zotero${f.paper ? ` as <code>${esc(f.paper)}</code>` : ""}. It shows as filed once the sync indexes its PDF.`;
   const what = f.does === "add" ? `Adds <strong>${esc(f.record_title)}</strong> ${doiLink(f.doi)} to Zotero with this PDF`
     : `Attaches this PDF to <code>${esc(f.paper)}</code> <strong>${esc(f.record_title)}</strong> ${doiLink(f.doi)}`;
@@ -76,6 +81,8 @@ ${s.config.uploadDir ? `<div class="dropzone" id="dropzone"><label>Upload PDFs i
       f.state === "attach" ? `Its identifier names ${zotero(f)}, which has no PDF; the lookup checks the title before attaching.`
         : f.state === "add" ? "Has an identifier: the lookup finds its record and checks the title against the first page."
           : "No DOI or arXiv id on its first pages: the lookup searches by its file name and first lines.")), ["File", ""]),
+    groupTable("u-stalled", "Cut off mid-send: check Zotero", by("stalled").map((f) => row("u-stalled", f, filingCell(f.filing as Filing))), ["File", ""]),
+    groupTable("u-sending", "Being filed now", by("sending").map((f) => row("u-sending", f, filingCell(f.filing as Filing), false)), ["File", ""]),
     groupTable("u-sent", "Sent to Zotero", by("sent").map((f) => row("u-sent", f, filingCell(f.filing as Filing), false)), ["File", ""]),
     groupTable("u-unreadable", "Unreadable", by("unreadable").map((f) => row("u-unreadable", f, `<span class="bad-text">${esc(f.error ?? "")}</span>`)), ["File", "Why"]),
     groupTable("u-in", "Already in Zotero with a PDF", by("in_zotero").map((f) => row("u-in", f, zotero(f))), ["File", "Zotero"], false),
@@ -84,7 +91,7 @@ ${s.config.uploadDir ? `<div class="dropzone" id="dropzone"><label>Upload PDFs i
   ].join("");
   return `<section>${head}${filingOff(s)}
 <form method="post" action="/admin/intake/uploads">
-<div class="filters toolbar"><button name="do" value="lookup">Look up selected</button><button name="do" value="file" class="primary">File selected in Zotero</button><button name="do" value="skip">Skip selected</button>
+<div class="filters toolbar"><button name="do" value="lookup">Look up selected</button><button name="do" value="file" class="primary">File selected in Zotero</button><button name="do" value="skip">Skip selected</button>${by("stalled").length ? '<button name="do" value="retry">Retry cut-off</button><button name="do" value="marksent">Mark cut-off as sent</button>' : ""}
 <span class="note">Look up shows what filing would do. File in Zotero makes the calls through zotero-mcp; a file not looked up yet is only looked up.</span></div>
 ${groups}</form></section>`;
 }
@@ -105,13 +112,15 @@ export function calibreSection(s: Stores, done: string | null = null): string {
     groupTable("c-confirm", "Waiting on you: pick the record, or return it as a book", by("confirm").map((r) => row("c-confirm", r, choices(`doi:${r.calibre_uuid}`, ("candidates" in r ? r.candidates ?? [] : []) as Candidate[]))), ["Record", "Candidates"]),
     groupTable("c-new", "Not looked up yet", [...by("attach"), ...by("add"), ...by("match")].map((r) => row("c-new", r,
       r.state === "attach" ? `Matches ${zotero(r)}, which has no PDF.` : r.state === "add" ? "Has an identifier." : "No identifier: the lookup searches by its title.")), ["Record", ""]),
+    groupTable("c-stalled", "Cut off mid-send: check Zotero", by("stalled").map((r) => row("c-stalled", r, filingCell(r.filing as Filing))), ["Record", ""]),
+    groupTable("c-sending", "Being filed now", by("sending").map((r) => row("c-sending", r, filingCell(r.filing as Filing), false)), ["Record", ""]),
     groupTable("c-sent", "Sent to Zotero", by("sent").map((r) => row("c-sent", r, filingCell(r.filing as Filing), false)), ["Record", ""]),
     groupTable("c-book", "In Zotero, not as a paper", by("in_zotero_not_paper").map((r) => row("c-book", r, "corpus-mcp matches it to a Zotero item papers-mcp doesn't index: likely a book.")), ["Record", ""]),
     groupTable("c-filed", "Filed", by("filed").map((r) => row("c-filed", r, zotero(r), false)), ["Record", "Zotero"], false),
   ].join("");
   return `<section>${head}${filingOff(s)}
 <form method="post" action="/admin/intake/calibre">
-<div class="filters toolbar"><button name="do" value="lookup">Look up selected</button><button name="do" value="file" class="primary">File selected in Zotero</button><button name="do" value="return">Return selected as books</button>
+<div class="filters toolbar"><button name="do" value="lookup">Look up selected</button><button name="do" value="file" class="primary">File selected in Zotero</button><button name="do" value="return">Return selected as books</button>${by("stalled").length ? '<button name="do" value="retry">Retry cut-off</button><button name="do" value="marksent">Mark cut-off as sent</button>' : ""}
 <span class="note">Returned records stay in Calibre as books.</span></div>
 ${groups}</form></section>`;
 }
@@ -179,10 +188,20 @@ function counted(actions: string[], labels: Record<string, string>): string {
 
 const LOOKED: Record<string, string> = {
   add: "ready to add", attach: "ready to attach", prepared: "already ready", confirm: "waiting on you", filed: "already filed",
-  in_zotero: "already in Zotero with a PDF", error: "not looked up (lookup failed)", unreadable: "unreadable", book: "typed as books", in_zotero_not_paper: "in Zotero, not as a paper",
+  in_zotero: "already in Zotero with a PDF", sending: "being filed now", stalled: "cut off mid-send (check Zotero)", sent: "sent already", error: "not looked up (lookup failed)", unreadable: "unreadable", book: "typed as books", in_zotero_not_paper: "in Zotero, not as a paper",
 };
 
 export interface IntakeAction { message: string; sync: boolean }
+
+/** Retry or Mark as sent, for filings cut off mid-send, once a person has checked Zotero. Other rows are left. */
+async function stalled(s: Stores, action: "retry" | "marksent", idents: string[], by?: string): Promise<IntakeAction> {
+  if (action === "marksent") {
+    const n = markSent(s, idents, by);
+    return { message: n ? `Marked ${plural(n, "filing")} as sent; the sync that's starting now shows them filed once it indexes their PDFs.` : "Nothing selected was cut off mid-send.", sync: n > 0 };
+  }
+  const sent = await sendPrepared(s, idents, by, { retry: true });
+  return { message: sentSummary(sent).join(" ") || "Nothing selected was cut off mid-send.", sync: sent.some((x) => x.ok) };
+}
 
 /** POST /admin/intake/uploads. */
 export async function uploadAction(s: Stores, form: URLSearchParams, by?: string): Promise<IntakeAction> {
@@ -194,9 +213,11 @@ export async function uploadAction(s: Stores, form: URLSearchParams, by?: string
   const picked = selected(form, "file");
   if (!picked.length) return { message: "Nothing selected.", sync: false };
   if (action === "skip") {
-    await fileUploads(s, { files: picked, skip: true }, by);
-    return { message: `Skipped ${plural(picked.length, "file")}.`, sync: false };
+    const out = await fileUploads(s, { files: picked, skip: true }, by);
+    const kept = out.files.filter((f) => f.action !== "skipped").length;
+    return { message: `Skipped ${plural(picked.length - kept, "file")}.${kept ? ` ${plural(kept, "file")} not skipped: filing under way or done.` : ""}`, sync: false };
   }
+  if (action === "retry" || action === "marksent") return stalled(s, action, picked.map(uploadIdent), by);
   if (action !== "lookup" && action !== "file") return { message: "Unknown action.", sync: false };
   // A picked record is the person's choice, so it's prepared and, with File, sent in the same press. Any other
   // file not prepared yet is only looked up, to be checked before it's filed.
@@ -206,7 +227,7 @@ export async function uploadAction(s: Stores, form: URLSearchParams, by?: string
   const ready: string[] = [];
   for (const k of withDoi) {
     const out = await fileUploads(s, { files: [k], doi: pickedDoi(form, k)! }, by);
-    for (const f of out.files) { actions.push(String(f.action)); if (f.action === "add" || f.action === "attach") ready.push(String(f.sha256)); }
+    for (const f of out.files) { actions.push(String(f.action)); if (f.action === "add" || f.action === "attach" || f.action === "prepared") ready.push(String(f.sha256)); }
   }
   let looked = 0;
   if (rest.length) {
@@ -233,9 +254,11 @@ export async function calibreAction(s: Stores, form: URLSearchParams, by?: strin
   const picked = selected(form, "record");
   if (!picked.length) return { message: "Nothing selected.", sync: false };
   if (action === "return") {
-    await fileCalibrePapers(s, { calibre: picked, return_as_book: true }, by);
-    return { message: `Returned ${plural(picked.length, "record")} to corpus-mcp as books.`, sync: false };
+    const out = await fileCalibrePapers(s, { calibre: picked, return_as_book: true }, by);
+    const kept = out.records.filter((r) => r.action !== "returned").length;
+    return { message: `Returned ${plural(picked.length - kept, "record")} to corpus-mcp as books.${kept ? ` ${plural(kept, "record")} not returned: filing under way or done.` : ""}`, sync: false };
   }
+  if (action === "retry" || action === "marksent") return stalled(s, action, picked.map((u) => `calibre:${u}`), by);
   if (action !== "lookup" && action !== "file") return { message: "Unknown action.", sync: false };
   const withDoi = picked.filter((k) => pickedDoi(form, k));
   const rest = picked.filter((k) => !pickedDoi(form, k));
@@ -243,7 +266,7 @@ export async function calibreAction(s: Stores, form: URLSearchParams, by?: strin
   const ready: string[] = [];
   for (const k of withDoi) {
     const out = await fileCalibrePapers(s, { calibre: [k], doi: pickedDoi(form, k)! }, by);
-    for (const r of out.records) { actions.push(String(r.action)); if (r.action === "add" || r.action === "attach") ready.push(String(r.calibre_uuid)); }
+    for (const r of out.records) { actions.push(String(r.action)); if (r.action === "add" || r.action === "attach" || r.action === "prepared") ready.push(String(r.calibre_uuid)); }
   }
   let looked = 0;
   if (rest.length) {

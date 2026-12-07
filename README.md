@@ -54,8 +54,10 @@ A pasted reference is filed only once a person confirms its DOI. The intake page
 worklist. Its upload-paper and Calibre sections are forms: tick files, **Look up** shows what filing each would do,
 and **File selected in Zotero** makes the prepared calls through zotero-mcp's MCP endpoint on the LAN
 (`PAPERS_ZOTERO_MCP_URL`, default `http://zotero-mcp.localdomain:8000/mcp`; `off` leaves the calls to an agent).
-Pressing it is the owner's approval. A filing that stops part way keeps the calls not yet made, with the new item's
-key filled in, so a retry never adds the paper twice (src/zoteroMcp.ts).
+Pressing it is the owner's approval. Each filing is claimed before its calls are made, so a second press, another
+tab, or an agent can't make them again. A call zotero-mcp refuses wasn't made: the filing keeps the calls not yet made,
+with the new item's key filled in, and can be filed again. A call cut off on the way may have been made, so that
+filing waits for a person, who checks Zotero and then retries it or marks it sent (src/zoteroMcp.ts).
 
 Lookups use Crossref, OpenAlex, arXiv, and PubMed with a generic user agent and no contact details. Setting
 `PAPERS_CONTACT_EMAIL` sends one to Crossref and OpenAlex (their faster pools) and turns on Unpaywall, which

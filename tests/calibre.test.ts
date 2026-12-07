@@ -160,6 +160,9 @@ describe("a batch", () => {
     const again = await fileCalibrePapers(s, { calibre: ["u-new"] });
     expect(again.records[0].action).toBe("sent");
     expect(again.batch).toEqual([]);
+    // A stale tick can't return it as a book either.
+    expect((await calibreAction(s, new URLSearchParams([["do", "return"], ["record", "u-new"]]))).message).toBe("Returned 0 records to corpus-mcp as books. 1 record not returned: filing under way or done.");
+    expect(calibreWorklist(s, { state: "sent" }).records.map((r) => r.calibre_uuid)).toEqual(["u-new"]);
     expect((await calibreAction(s, new URLSearchParams([["do", "return"], ["record", "u-wrong"], ["record", "u-late"]]))).message).toBe("Returned 2 records to corpus-mcp as books.");
     expect(calibreWorklist(s).returned).toBe(2);
   });

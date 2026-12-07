@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import type { Readable } from "node:stream";
 import { type DB, getMeta, now, setMeta } from "./db.js";
@@ -8,7 +8,7 @@ import { libraryMatch } from "./intake.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError } from "./papers.js";
 import { extractPdf } from "./pdf.js";
-import { type Call as ZoteroCall, filingOf, preparedCalls } from "./zoteroMcp.js";
+import { type Call as ZoteroCall, filingOf, preparedCalls, sendState } from "./zoteroMcp.js";
 
 /**
  * The upload-paper folder (PLAN.md, Intake, route 4): PDFs the owner put there are papers by the owner's say-so,
@@ -21,7 +21,7 @@ import { type Call as ZoteroCall, filingOf, preparedCalls } from "./zoteroMcp.js
  * zotero-mcp downloads a file from GET /api/uploads/<sha256>.pdf on the LAN, named in ZOTERO_ATTACH_ALLOWED_HOSTS.
  */
 
-export type UploadState = "add" | "attach" | "confirm" | "match" | "prepared" | "sent" | "filed" | "in_zotero" | "skipped" | "unreadable";
+export type UploadState = "add" | "attach" | "confirm" | "match" | "prepared" | "sending" | "stalled" | "sent" | "filed" | "in_zotero" | "skipped" | "unreadable";
 
 export interface UploadRow {
   path: string; size: number; mtime: number; sha256: string; page_count: number | null; title: string | null;
@@ -136,6 +136,23 @@ export async function scanUploads(s: Stores, log: (text: string) => void = () =>
   return { scanned };
 }
 
+/**
+ * A file in the folder with these bytes, scanned or not: only files of the same size are compared, by the hash the
+ * scan stored when the file is unchanged since, else by hashing it now.
+ */
+function sameFileIn(s: Stores, root: string, size: number, sha: string): string | null {
+  const known = s.db.prepare("SELECT sha256 FROM upload_files WHERE path = ? AND size = ? AND mtime = ?").pluck();
+  for (const full of walk(root)) {
+    let st;
+    try { st = statSync(full); } catch { continue; }
+    if (st.size !== size) continue;
+    const path = relative(root, full);
+    const stored = known.get(path, st.size, Math.floor(st.mtimeMs)) as string | undefined;
+    if ((stored ?? sha256(new Uint8Array(readFileSync(full)))) === sha) return path;
+  }
+  return null;
+}
+
 /** A browser's file name made safe for the folder: no path, no leading dot or # (the scan skips those), ".pdf". */
 export function uploadName(name: string): string {
   const base = basename(name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f/]/g, "").replace(/^[.#\s]+/, "").trim();
@@ -174,12 +191,22 @@ export async function saveUpload(s: Stores, name: string, body: Readable): Promi
     });
     if (!head.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new ToolError(`${file} isn't a PDF.`);
     const sha = hash.digest("hex");
-    const same = s.db.prepare("SELECT path FROM upload_files WHERE sha256 = ?").pluck().get(sha) as string | undefined;
+    // From here to the rename nothing waits, so two uploads at once can't both pass the check or take one name.
+    const same = sameFileIn(s, root, size, sha);
     if (same) { rmSync(part, { force: true }); return { path: same, message: `${file} is in the folder already, as ${same}.` }; }
     const held = holder(s.db, sha);
     if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ?? held.key} (${held.title}).` }; }
+    // The name is taken by creating it exclusively, then the whole file replaces that empty placeholder.
     let target = file;
-    for (let n = 2; existsSync(join(root, target)); n++) target = file.replace(/\.pdf$/, ` (${n}).pdf`);
+    for (let n = 2; ; n++) {
+      try {
+        closeSync(openSync(join(root, target), "wx"));
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        target = file.replace(/\.pdf$/, ` (${n}).pdf`);
+      }
+    }
     renameSync(part, join(root, target));
     await scanUploads(s, () => {}, [target]);
     return { path: target, message: `Uploaded ${target}.` };
@@ -204,8 +231,8 @@ export function uploadFile(s: Stores, sha: string): Uint8Array | null {
   }
 }
 
-interface IntakeRow { status: string; title: string | null; doi: string | null; item_key: string | null; detail: string | null }
-const intakeRow = (s: Stores, sha: string) => s.data.prepare("SELECT status, title, doi, item_key, detail FROM intake WHERE ident = ?").get(ident(sha)) as IntakeRow | undefined;
+interface IntakeRow { status: string; title: string | null; doi: string | null; item_key: string | null; detail: string | null; updated_at: string }
+const intakeRow = (s: Stores, sha: string) => s.data.prepare("SELECT status, title, doi, item_key, detail, updated_at FROM intake WHERE ident = ?").get(ident(sha)) as IntakeRow | undefined;
 
 function record(s: Stores, u: UploadRow, row: { status: string; title?: string | null; item_key?: string | null; doi?: string | null; detail?: unknown }, by?: string): void {
   const t = now();
@@ -246,8 +273,9 @@ export function uploadState(s: Stores, u: UploadRow): { state: UploadState; item
   if (held) return { state: "filed", item: held };
   const row = intakeRow(s, u.sha256);
   if (row?.status === "skipped") return { state: "skipped" };
-  // Being sent shows as prepared: File again resumes it if its send stopped, and is refused while one runs.
-  if (row?.status === "prepared" || row?.status === "sending") return { state: "prepared" };
+  const send = row ? sendState(row) : null;
+  if (send) return { state: send };
+  if (row?.status === "prepared") return { state: "prepared" };
   if (row?.status === "sent") return { state: "sent" };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm" };
   const id = uploadIdentifier(u);
@@ -278,7 +306,7 @@ export function uploadWorklist(s: Stores, args: { state?: UploadState; limit?: n
       ...(st.item ? { paper: st.item.key, citekey: st.item.citekey, zotero_title: st.item.title } : {}),
       ...(u.error ? { error: u.error } : {}),
       ...(st.state === "confirm" && row?.detail ? { candidates: (JSON.parse(row.detail) as Metadata[]).slice(0, 6).map((m) => ({ doi: m.doi, title: m.title, year: m.year, authors: m.authors.slice(0, 2), venue: m.venue })) } : {}),
-      ...((st.state === "prepared" || st.state === "sent") && row ? { filing: filingOf(row) } : {}),
+      ...(["prepared", "sending", "stalled", "sent"].includes(st.state) && row ? { filing: filingOf(row) } : {}),
       size: u.size,
     };
   });
@@ -324,12 +352,16 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
   const batch: { path: string; calls: Call[] }[] = [];
   for (const u of list) {
     const base = { path: u.path, sha256: u.sha256 };
+    const st = uploadState(s, u);
+    // A filing under way or done isn't skipped (a stale tick on the page, or an agent's old list): it stays as it is.
     if (args.skip) {
+      if (["sending", "stalled", "sent", "filed"].includes(st.state)) { results.push({ ...base, action: st.state, note: "Not skipped: its filing is under way or done." }); continue; }
       record(s, u, { status: "skipped", detail: args.reason ? { reason: args.reason } : undefined }, by);
       results.push({ ...base, action: "skipped" });
       continue;
     }
-    const st = uploadState(s, u);
+    if (st.state === "sending") { results.push({ ...base, action: "sending", note: "Being filed from the intake page now: nothing to prepare." }); continue; }
+    if (st.state === "stalled") { results.push({ ...base, action: "stalled", note: "Its send from the intake page was cut off mid-call, so Zotero may have it already. A person checks Zotero, then retries it or marks it sent on the intake page." }); continue; }
     if (st.state === "unreadable") { results.push({ ...base, action: "unreadable", note: u.error }); continue; }
     if (st.state === "filed") { results.push({ ...base, action: "filed", paper: st.item!.key, note: "This very file is already a Zotero PDF, indexed here." }); continue; }
     // Sent: its calls were made. It shows as filed once a refresh indexes its PDF; nothing is prepared again.
@@ -338,8 +370,9 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
       results.push({ ...base, action: "sent", ...(row?.item_key ? { paper: row.item_key } : {}), note: "Sent to Zotero already: it shows as filed once a refresh indexes its PDF." });
       continue;
     }
-    // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
-    if (st.state === "prepared" && !args.doi) {
+    // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it,
+    // unless some of its calls have been made.
+    if (st.state === "prepared" && (!args.doi || preparedCalls(intakeRow(s, u.sha256)?.detail ?? null).started)) {
       const row = intakeRow(s, u.sha256);
       const { calls } = preparedCalls(row?.detail ?? null);
       batch.push({ path: u.path, calls });

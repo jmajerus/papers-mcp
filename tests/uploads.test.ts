@@ -13,7 +13,7 @@ import { stopPdfWorkers } from "../src/pdf.js";
 import { serveHttp } from "../src/server.js";
 import { fileUploads, identifiersIn, scanUploads, searchQueries, titleOnPage, uploadName, uploadWorklist } from "../src/uploads.js";
 import { uploadAction } from "../src/web/intakeForms.js";
-import { type ZoteroCaller, setZoteroConnector } from "../src/zoteroMcp.js";
+import { ToolRefused, type ZoteroCaller, setZoteroConnector } from "../src/zoteroMcp.js";
 import { makePdf, prose } from "./fixtures.js";
 
 /** The upload-paper folder (src/uploads.ts): real PDFs in a temporary folder, Crossref stubbed. */
@@ -209,14 +209,17 @@ describe("the folder", () => {
   });
 });
 
-/** zotero-mcp stood in for: it records each call, and add_item reports a new key. */
+/**
+ * zotero-mcp stood in for: it records each call, and add_item reports a new key. fail names a call's error: one
+ * starting "Error" is zotero-mcp refusing the call; any other is the call cut off on the way.
+ */
 function fakeZotero(fail: (tool: string, n: number) => string | null = () => null) {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
   setZoteroConnector(async () => ({
     async call(tool, args) {
       calls.push({ tool, args });
       const error = fail(tool, calls.length);
-      if (error) throw new Error(error);
+      if (error) throw /^Error/.test(error) ? new ToolRefused(error) : new Error(error);
       return tool === "zotero_add_item" ? "Added **Occupational Mobility and Meaning**\n\nItem key: `NEWKEY01`\n" : "Attached.";
     },
     async close() {},
@@ -241,6 +244,7 @@ describe("filing from the intake page", () => {
     // The attach fails: the item was added, so the retry attaches to it instead of adding it again.
     const second = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
     expect(second.message).toContain("stopped: Error: the download timed out");
+    expect(uploadWorklist(s).files[0].filing).toMatchObject({ does: "attach", paper: "NEWKEY01" });
     expect(uploadWorklist(s).files[0].state).toBe("prepared");
     attachFails = false;
     const third = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
@@ -273,18 +277,44 @@ describe("filing from the intake page", () => {
     expect(uploadWorklist(s).files[0].state).toBe("sent");
   });
 
-  it("lets a filing left mid-send by a stopped server be retried once its claim lapses", async () => {
-    const sha = put("stuck.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(22)]]);
+  it("leaves a filing cut off mid-call to a person, who retries it or marks it sent", async () => {
+    const sha = put("cut.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(22)]]);
+    await scanUploads(s);
+    await fileUploads(s, { files: [sha] });
+    let cut = true;
+    const calls = fakeZotero((tool) => (tool === "zotero_attach_file" && cut ? "socket hang up" : null));
+    const press = (action: string) => uploadAction(s, new URLSearchParams([["do", action], ["file", sha]]));
+
+    expect((await press("file")).message).toContain("it may have been made");
+    expect(uploadWorklist(s).files[0]).toMatchObject({ state: "stalled", filing: { does: "stalled", next: "zotero_attach_file", paper: "NEWKEY01" } });
+    expect(await intakePage(s)).toContain("Cut off mid-send: check Zotero");
+    // Nothing retries it on its own: not File, not an agent, not Skip.
+    expect((await press("file")).message).toContain("cut off mid-send (check Zotero)");
+    expect((await fileUploads(s, { files: [sha] })).files[0].action).toBe("stalled");
+    expect((await press("skip")).message).toContain("1 file not skipped");
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file"]);
+
+    // The person found no PDF in Zotero: Retry makes the attach again, to the item already added.
+    cut = false;
+    expect((await press("retry")).message).toContain("Sent 1 filing");
+    expect(calls.slice(2)).toEqual([{ tool: "zotero_attach_file", args: { item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` } }]);
+    expect(uploadWorklist(s).files[0].state).toBe("sent");
+  });
+
+  it("treats a claim left by a stopped server as cut off, which a person can mark sent", async () => {
+    const sha = put("stuck.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(23)]]);
     await scanUploads(s);
     await fileUploads(s, { files: [sha] });
     const calls = fakeZotero();
     s.data.prepare("UPDATE intake SET status = 'sending', updated_at = ? WHERE ident = ?").run(new Date().toISOString(), `upload:${sha}`);
-    expect(uploadWorklist(s).files[0].state).toBe("prepared");
-    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("Being filed by another press already.");
-    expect(calls).toEqual([]);
+    expect(uploadWorklist(s).files[0].state).toBe("sending");
+    expect((await fileUploads(s, { files: [sha] })).files[0].action).toBe("sending");
     s.data.prepare("UPDATE intake SET updated_at = ? WHERE ident = ?").run(new Date(Date.now() - 16 * 60_000).toISOString(), `upload:${sha}`);
-    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("Sent 1 filing");
-    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file"]);
+    expect(uploadWorklist(s).files[0].state).toBe("stalled");
+    expect((await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]))).message).toContain("check Zotero");
+    expect((await uploadAction(s, new URLSearchParams([["do", "marksent"], ["file", sha]]))).message).toContain("Marked 1 filing as sent");
+    expect(uploadWorklist(s).files[0].state).toBe("sent");
+    expect(calls).toEqual([]);
   });
 
   it("files a picked candidate in the same press, ticked or not", async () => {
@@ -318,6 +348,21 @@ describe("filing from the intake page", () => {
 });
 
 describe("uploading from the browser", () => {
+  it("finds the same file in the folder before a scan has, and never lets two uploads take one name", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const pdf = makePdf([["Occupational Mobility and Meaning", prose(24)]]);
+    writeFileSync(join(dir, "copied in.pdf"), pdf);
+    vi.unstubAllGlobals();
+    const post = (name: string, body: Uint8Array) => fetch(`${base}/admin/intake/uploads/file?name=${encodeURIComponent(name)}`,
+      { method: "POST", body: Buffer.from(body), headers: { "content-type": "application/pdf", "sec-fetch-site": "same-origin" } }).then((r) => r.json() as Promise<{ message: string }>);
+    expect((await post("again.pdf", pdf)).message).toBe("again.pdf is in the folder already, as copied in.pdf.");
+    const [x, y] = await Promise.all([post("Same.pdf", makePdf([["First Of Two", prose(25)]])), post("Same.pdf", makePdf([["Second Of Two", prose(26)]]))]);
+    expect([x.message, y.message].sort()).toEqual(["Uploaded Same (2).pdf.", "Uploaded Same.pdf."]);
+    expect(readdirSync(dir).sort()).toEqual(["Same (2).pdf", "Same.pdf", "copied in.pdf"]);
+  });
+
   it("makes a browser's file name safe for the folder", () => {
     expect(uploadName("C:\\Users\\me\\Taylor — Negative Liberty.PDF")).toBe("Taylor — Negative Liberty.pdf");
     expect(uploadName("../../etc/passwd")).toBe("passwd.pdf");

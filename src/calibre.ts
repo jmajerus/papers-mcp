@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type DB, PAPER_TYPES, getMeta, now, setMeta } from "./db.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError, files } from "./papers.js";
-import { ADDED_KEY, type Call as ZoteroCall, filingOf, preparedCalls } from "./zoteroMcp.js";
+import { ADDED_KEY, type Call as ZoteroCall, filingOf, preparedCalls, sendState } from "./zoteroMcp.js";
 
 /**
  * The Calibre migration (PLAN.md, stage 6; shapes agreed with corpus-mcp, 2026-12-07). Papers in Calibre move to
@@ -30,7 +30,7 @@ export interface Candidate {
 }
 
 /** Where a record stands. */
-export type CalibreState = "filed" | "returned" | "prepared" | "sent" | "confirm" | "attach" | "add" | "match" | "in_zotero_not_paper";
+export type CalibreState = "filed" | "returned" | "prepared" | "sending" | "stalled" | "sent" | "confirm" | "attach" | "add" | "match" | "in_zotero_not_paper";
 
 type Call = ZoteroCall;
 
@@ -178,7 +178,9 @@ export function stateOf(s: Stores, c: Candidate): { state: CalibreState; item?: 
   if (row?.status === "returned") return { state: "returned", row };
   const found = zoteroItem(s, c);
   if (found && indexed(s, found.key).length) return { state: "filed", item: found, row };
-  if (row?.status === "prepared" || row?.status === "sending") return { state: "prepared", item: found, row };
+  const send = row ? sendState(row) : null;
+  if (send) return { state: send, item: found, row };
+  if (row?.status === "prepared") return { state: "prepared", item: found, row };
   if (row?.status === "sent") return { state: "sent", item: found, row };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm", item: found, row };
   if (found) return { state: storedPdfs(s, found.key).length ? "filed" : "attach", item: found, row };
@@ -217,12 +219,16 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
   for (const uuid of list) {
     const c = candidate(s, uuid);
     const base = { calibre_uuid: c.calibre_uuid, book_id: c.book_id, title: c.title };
+    const now_ = stateOf(s, c);
+    // A filing under way or done isn't returned (a stale tick on the page, or an agent's old list): it stays as it is.
     if (args.return_as_book) {
+      if (["sending", "stalled", "sent", "filed"].includes(now_.state)) { results.push({ ...base, action: now_.state, note: "Not returned: its filing is under way or done." }); continue; }
       record(s, c, { status: "returned", detail: { reason: args.reason?.trim() || "book" } }, by);
       results.push({ ...base, action: "returned", note: "corpus-mcp keeps it as a book." });
       continue;
     }
-    const now_ = stateOf(s, c);
+    if (now_.state === "sending") { results.push({ ...base, action: "sending", note: "Being filed from the intake page now: nothing to prepare." }); continue; }
+    if (now_.state === "stalled") { results.push({ ...base, action: "stalled", note: "Its send from the intake page was cut off mid-call, so Zotero may have it already. A person checks Zotero, then retries it or marks it sent on the intake page." }); continue; }
     if (now_.state === "filed") {
       results.push({ ...base, action: "filed", paper: now_.item!.key, note: "Already in Zotero with a PDF: nothing to file. corpus-mcp retires the Calibre copy once it's indexed here." });
       continue;
@@ -233,7 +239,7 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
       continue;
     }
     // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
-    if (now_.state === "prepared" && !args.doi) {
+    if (now_.state === "prepared" && (!args.doi || preparedCalls(now_.row?.detail ?? null).started)) {
       batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls: preparedCalls(now_.row?.detail ?? null).calls });
       results.push({ ...base, action: "prepared", ...(now_.row?.item_key ? { paper: now_.row.item_key } : {}), note: "Prepared earlier: these are the same calls. Once they're made, the next refresh shows it as filed." });
       continue;
@@ -328,7 +334,7 @@ export function calibreWorklist(s: Stores, args: { state?: CalibreState; limit?:
       ...(c.dois.some((d) => d.page !== null && d.page > 3) && !id ? { late_dois: c.dois.map((d) => d.doi) } : {}),
       ...(st.item ? { paper: st.item.key, citekey: st.item.citekey } : {}),
       ...(st.state === "confirm" && st.row?.detail ? { candidates: (JSON.parse(st.row.detail) as Metadata[]).slice(0, 6).map((m) => ({ doi: m.doi, title: m.title, year: m.year, authors: m.authors.slice(0, 2), venue: m.venue })) } : {}),
-      ...((st.state === "prepared" || st.state === "sent") && st.row ? { filing: filingOf(st.row) } : {}),
+      ...(["prepared", "sending", "stalled", "sent"].includes(st.state) && st.row ? { filing: filingOf(st.row) } : {}),
     };
   });
   const counts: Record<string, number> = {};
