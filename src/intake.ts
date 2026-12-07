@@ -385,17 +385,21 @@ export async function intakePage(s: Stores, done: { uploads?: string | null; cal
     ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>DOI</th>${extra ? "<th></th>" : ""}</tr></thead><tbody>${rows.map((r) =>
       `<tr><td><code>${esc(r.citekey ?? r.paper)}</code></td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${r.doi ? `<a href="https://doi.org/${esc(r.doi)}">${esc(r.doi)}</a>` : ""}</td>${extra ? `<td>${extra(r)}</td>` : ""}</tr>`).join("")}</tbody></table>`
     : '<p class="empty">None.</p>';
+  // Long lists, folded: their headings and counts show, the rows open on a click.
   const section = (title: string, intro: string, rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) =>
-    `<section><h2>${esc(title)} <span class="count">${rows.length}</span></h2><p>${intro}</p>${table(rows, extra)}</section>`;
+    `<details class="group"><summary><strong>${esc(title)}</strong> <span class="count">${rows.length}</span> <span class="note">${intro}</span></summary>${table(rows, extra)}</details>`;
   const lookups = w.lookups.items;
   return `<h1>Intake</h1>
-<p class="how">Files from the upload-paper folder and Calibre can be filed from their sections below. For papers already in Zotero without a PDF, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve. <em>file_paper</em> with skip takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
-${section("Free copy found", "In Zotero without a PDF; a free copy exists.", m.free_copy, (r) => r.pdf ? `<a href="${esc(r.pdf)}">PDF</a> ${esc(r.version ?? "")}` : "")}
-${section("Not checked yet", "In Zotero without a PDF, with a DOI not checked for a free copy in 30 days.", m.not_checked)}
-${section("No free copy known", "A person supplies the PDF (Paperless, a library, the author).", m.no_free_copy, (r) => `checked ${esc(r.checked)}`)}
-${section("No DOI", "In Zotero without a PDF or a DOI.", m.no_doi)}
+<p class="how">New PDFs: <a href="#uploads">upload-paper</a> and <a href="#calibre">Calibre</a> are filed from their sections here. <a href="#missing">Papers in Zotero without a PDF</a> are filed by an agent.</p>
 ${uploadSection(s, done.uploads ?? null)}
 ${calibreSection(s, done.calibre ?? null)}
+<section><h2 id="missing">In Zotero without a PDF <span class="count">${m.free_copy.length + m.not_checked.length + m.no_free_copy.length + m.no_doi.length}</span></h2>
+<p class="note">To file these, ask an agent: <em>file_paper</em> prepares the zotero-mcp calls for the papers you name, and the agent makes them once you approve; with skip it takes a paper off this list. Open-access checks are as of the last <em>intake_worklist</em> run with check_open_access.</p>
+${section("Free copy found", "A free copy exists.", m.free_copy, (r) => r.pdf ? `<a href="${esc(r.pdf)}">PDF</a> ${esc(r.version ?? "")}` : "")}
+${section("Not checked yet", "With a DOI not checked for a free copy in 30 days.", m.not_checked)}
+${section("No free copy known", "A person supplies the PDF (Paperless, a library, the author).", m.no_free_copy, (r) => `checked ${esc(r.checked)}`)}
+${section("No DOI", "No DOI to look for a free copy by.", m.no_doi)}
+</section>
 <section><h2>Lookups <span class="count">${lookups.length}</span></h2><p>References waiting on a person to confirm a match, identifiers with no record, and filings prepared but not yet in Zotero with a PDF.</p>
 ${lookups.length ? `<table><thead><tr><th>Status</th><th>Input</th><th>Title or candidates</th><th>Updated</th></tr></thead><tbody>${lookups.map((l) =>
     `<tr><td>${esc(l.status)}</td><td>${esc(l.input)}</td><td>${l.candidates ? l.candidates.map((c) => `${esc(c.title)} (${esc(c.year)}) <code>${esc(c.doi)}</code>`).join("<br>") : esc(l.title)}</td><td>${esc(l.updated)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
