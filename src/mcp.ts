@@ -3,15 +3,17 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { calibreWorklist, fileCalibrePapers } from "./calibre.js";
 import { filePaper, identifyPaper, intakeWorklist } from "./intake.js";
+import { fileUploads, uploadWorklist } from "./uploads.js";
 import { ToolError, type Stores, citePassage, paperOutline, papersStatus, pinPageLabels, readPaper, renderPaperPage, searchPapers } from "./papers.js";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 const INSTRUCTIONS = `Search, read, and cite the scholarly papers in the Zotero library (journal articles, conference papers, reports, preprints, theses, book chapters) by the text of their PDFs. Books are corpus-mcp's.
 A paper is its Zotero item: every tool takes its item key, its citekey (with or without @), or zotero:<library>/<key>.
 A page has two names: file_page, its 1-based position in the PDF, and page_label, the number printed on it, the one to cite. A journal article's first page is often printed 347, so never pass a printed number as file_page. get_paper_outline's page_labels says where the labels come from (pinned, pdf, inferred from the running heads and folios, zotero_pages, or file positions); when they are file positions, check a page with render_page and pin the numbering with pin_page_labels.
 Typical flow: search_papers → read_paper around a hit → cite_passage for the CSL JSON item (from the Zotero record) and a locator with the printed pages.
 To bring a paper in: identify_paper (a DOI, arXiv id, PMID, or pasted reference) → file_paper, which returns the zotero-mcp calls that file it in the staging collection with its free PDF, or attach a free PDF to a paper already in Zotero. Make those calls once the owner approves; papers-mcp indexes the PDF at its next refresh. intake_worklist lists the papers in Zotero with no PDF and the lookups waiting on a person.
+PDFs the owner puts in the upload-paper folder are papers: upload_worklist lists them, and file_uploads prepares the zotero-mcp calls that file a batch, for the owner to approve.
 Papers in Calibre move here in batches: calibre_worklist lists the records corpus-mcp says look like papers, and file_calibre_papers prepares the zotero-mcp calls that move a batch, for the owner to approve.
 Quotes are kept in quote-mcp; Zotero records are written only through zotero-mcp. This server writes nothing but pinned page numberings and its intake queue.`;
 
@@ -146,6 +148,29 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined, 
     },
     annotations: { title: "Intake worklist", ...intakeWrite },
   }, (args) => run(() => intakeWorklist(s, args)));
+
+  server.registerTool("upload_worklist", {
+    title: "upload-paper worklist",
+    description: "The PDFs in the upload-paper folder, read at each refresh, with where each stands: add (a DOI or arXiv id on its first pages, not in Zotero), attach (Zotero has the paper without a PDF), match (no identifier: a person confirms a match), confirm (candidates waiting on a person), prepared (calls handed out), in_zotero (Zotero has the paper with a PDF already), filed (this very file is now an indexed Zotero PDF: the owner can clear it from the folder), skipped, unreadable. The same list is on the /admin/intake page.",
+    inputSchema: {
+      state: z.enum(["add", "attach", "match", "confirm", "prepared", "in_zotero", "filed", "skipped", "unreadable"]).optional().describe("Only files in this state"),
+      limit: z.number().int().min(1).max(1000).optional().describe("Most files (default 50)"),
+    },
+    annotations: { title: "upload-paper worklist", ...readOnly },
+  }, (args) => run(() => uploadWorklist(s, args)));
+
+  server.registerTool("file_uploads", {
+    title: "Prepare an upload batch",
+    description: `Prepare the zotero-mcp calls that file a batch of PDFs from the upload-paper folder, by path or sha256 (from upload_worklist). They are papers by the owner's say-so, so nothing guesses paper or book; each is still matched: its DOI or arXiv id is looked up and accepted when the record's title is printed on the file's first page. Then zotero_add_item into "${s.config.stagingCollection}" with no PDF and zotero_attach_file with the file (downloaded from papers-mcp), or only the attach for a paper Zotero has without a PDF. Any other file comes back with candidates for a person: pass the chosen DOI as doi with that one file. skip takes files off the list. papers-mcp doesn't write to Zotero: show the owner the batch, then make the calls in order once approved.`,
+    inputSchema: {
+      files: z.array(z.string().min(1).max(1000)).min(1).max(50).describe("Paths in the folder, or sha256s"),
+      doi: z.string().max(300).optional().describe("The DOI a person confirmed, for a single file"),
+      skip: z.boolean().optional().describe("Take these files off the list instead"),
+      reason: z.string().max(500).optional().describe("Why they are skipped"),
+      collection: z.string().optional().describe(`A Zotero collection path instead of "${s.config.stagingCollection}"`),
+    },
+    annotations: { title: "Prepare an upload batch", ...intakeWrite },
+  }, (args) => run(() => fileUploads(s, args, accessEmail?.())));
 
   server.registerTool("calibre_worklist", {
     title: "Calibre migration worklist",

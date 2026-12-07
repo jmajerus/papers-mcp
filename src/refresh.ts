@@ -1,5 +1,6 @@
 import { reanchorAnchors } from "./anchors.js";
 import { reconcileCalibre, syncCandidates } from "./calibre.js";
+import { scanUploads } from "./uploads.js";
 import { now, setMeta } from "./db.js";
 import { publishSnapshot } from "./public/snapshot.js";
 import { type IndexResult, indexPapers } from "./indexer.js";
@@ -30,6 +31,14 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {})
   } catch (error) {
     setMeta(s.db, "index_error", (error as Error).message);
     out.error = [out.error, (error as Error).message].filter(Boolean).join("; ");
+  }
+  // The upload-paper folder: new PDFs read for their DOI or arXiv id.
+  try {
+    const up = await scanUploads(s, log);
+    setMeta(s.db, "uploads_error", up.error ?? null);
+    if (up.error) log(`upload-paper not scanned: ${up.error}\n`);
+  } catch (error) {
+    setMeta(s.db, "uploads_error", (error as Error).message);
   }
   // The Calibre migration: corpus-mcp's candidates, then which of them are now filed and indexed here.
   try {

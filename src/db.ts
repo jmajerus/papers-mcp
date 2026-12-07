@@ -17,7 +17,7 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 5;
+export const INDEX_SCHEMA = 6;
 export const DATA_SCHEMA = 3;
 
 const INDEX = `
@@ -74,6 +74,14 @@ CREATE TABLE IF NOT EXISTS calibre_candidates (
   signals TEXT NOT NULL DEFAULT '[]', zotero TEXT
 );
 
+-- The PDFs in the upload-paper folder (src/uploads.ts), as last scanned: path is relative to the folder. sha256 is
+-- unread:<path> for a file that couldn't be read (error says why). dois and arxiv are [{ doi | id, page }].
+CREATE TABLE IF NOT EXISTS upload_files (
+  path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, sha256 TEXT NOT NULL, page_count INTEGER, title TEXT,
+  dois TEXT NOT NULL DEFAULT '[]', arxiv TEXT NOT NULL DEFAULT '[]', first_page TEXT, error TEXT, scanned_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS upload_files_sha ON upload_files (sha256);
+
 -- The library's collections, for the papers list's filter; empty when the Zotero API in use doesn't serve them.
 CREATE TABLE IF NOT EXISTS collections (key TEXT PRIMARY KEY, name TEXT NOT NULL, parent_key TEXT);
 `;
@@ -85,7 +93,7 @@ CREATE TABLE IF NOT EXISTS label_pins (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL
 );
 -- The intake queue's decisions (src/intake.ts), one row per paper: ident is doi:<doi>, arxiv:<id>, pmid:<id>,
--- zotero:<item key>, ref:<pasted reference>, or calibre:<Calibre UUID> (src/calibre.ts; also returned, a record kept as a
+-- zotero:<item key>, ref:<pasted reference>, upload:<sha256> (src/uploads.ts), or calibre:<Calibre UUID> (src/calibre.ts; also returned, a record kept as a
 -- book). status: prepared (filing calls handed to an agent), confirm (a
 -- reference with candidates for a person to choose from), not_found, skipped, or filed (in Zotero with a PDF).
 CREATE TABLE IF NOT EXISTS intake (

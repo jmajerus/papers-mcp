@@ -1,0 +1,311 @@
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, join, relative } from "node:path";
+import { type DB, PAPER_TYPES, getMeta, now, setMeta } from "./db.js";
+import { sha256 } from "./indexer.js";
+import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
+import { type ItemRow, type Stores, ToolError } from "./papers.js";
+import { extractPdf } from "./pdf.js";
+
+/**
+ * The upload-paper folder (PLAN.md, Intake, route 4): PDFs the owner put there are papers by the owner's say-so,
+ * so nothing guesses paper or book. Each refresh scans what's new (by path, size, and time), reading the PDF's
+ * DOI or arXiv id from its first pages; file_uploads looks each up and prepares the zotero-mcp calls for the owner
+ * to approve, as the Calibre migration does. The folder is mounted read-only: a file is filed when an indexed
+ * Zotero PDF has its SHA-256, and clearing the folder stays the owner's.
+ *
+ * zotero-mcp downloads a file from GET /api/uploads/<sha256>.pdf on the LAN, named in ZOTERO_ATTACH_ALLOWED_HOSTS.
+ */
+
+export type UploadState = "add" | "attach" | "confirm" | "match" | "prepared" | "filed" | "in_zotero" | "skipped" | "unreadable";
+
+export interface UploadRow {
+  path: string; size: number; mtime: number; sha256: string; page_count: number | null; title: string | null;
+  dois: string; arxiv: string; first_page: string | null; error: string | null; scanned_at: string;
+}
+
+type Call = { tool: "zotero_add_item" | "zotero_attach_file"; arguments: Record<string, unknown> };
+
+const ident = (sha: string) => `upload:${sha}`;
+const DOI = /\b(10\.\d{4,9}\/[^\s"'<>(){}[\]]+)/gi;
+const ARXIV = /\barXiv:\s*(\d{4}\.\d{4,5})(?:v\d+)?/gi;
+
+/** DOIs and arXiv ids printed on these pages, with the 1-based page each was first found on. */
+export function identifiersIn(pages: { page: number; text: string }[]) {
+  const dois = new Map<string, number>();
+  const arxiv = new Map<string, number>();
+  for (const p of pages) {
+    // A DOI broken across a line: only where the break is plainly inside it, right after its "/" or after a
+    // hyphen. A DOI that ends a line is otherwise taken as complete, not run into the next line's first word.
+    const text = p.text.replace(/(10\.\d{4,9}\/)\n(\S)/g, "$1$2").replace(/(10\.\d{4,9}\/\S*)-\n(\S)/g, "$1$2");
+    for (const m of text.matchAll(DOI)) {
+      const doi = normalizeDoi(m[1].replace(/[.,;:]+$/, ""));
+      if (doi && !dois.has(doi.toLowerCase())) dois.set(doi.toLowerCase(), p.page);
+    }
+    for (const m of text.matchAll(ARXIV)) if (!arxiv.has(m[1])) arxiv.set(m[1], p.page);
+  }
+  return { dois: [...dois].map(([doi, page]) => ({ doi, page })), arxiv: [...arxiv].map(([id, page]) => ({ id, page })) };
+}
+
+const words = (t: string) => t.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3);
+
+/** Whether a looked-up title is printed on the paper's first page: most of its longer words are there. */
+export function titleOnPage(title: string, page: string): boolean {
+  const want = [...new Set(words(title))];
+  if (!want.length) return false;
+  const have = new Set(words(page));
+  return want.filter((w) => have.has(w)).length / want.length >= 0.8;
+}
+
+function walk(root: string, out: string[] = [], depth = 0): string[] {
+  if (depth > 4) return out;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || entry.name.startsWith("#")) continue;
+    const full = join(root, entry.name);
+    if (entry.isDirectory()) walk(full, out, depth + 1);
+    else if (entry.isFile() && entry.name.toLowerCase().endsWith(".pdf")) out.push(full);
+  }
+  return out;
+}
+
+const MAX_BYTES = 200 * 1024 * 1024;
+
+/** Scans the folder: new or changed PDFs are read, gone ones dropped. Returns how many were read, or why it couldn't scan. */
+export async function scanUploads(s: Stores, log: (text: string) => void = () => {}): Promise<{ scanned: number; error?: string }> {
+  const root = s.config.uploadDir;
+  if (!root) return { scanned: 0 };
+  if (!existsSync(root)) return { scanned: 0, error: `${root} isn't mounted` };
+  let paths: string[];
+  try {
+    paths = walk(root);
+  } catch (error) {
+    return { scanned: 0, error: `${root} can't be read: ${(error as Error).message}` };
+  }
+  const known = new Map((s.db.prepare("SELECT path, size, mtime FROM upload_files").all() as { path: string; size: number; mtime: number }[]).map((r) => [r.path, r]));
+  const seen = new Set<string>();
+  let scanned = 0;
+  for (const full of paths) {
+    const path = relative(root, full);
+    seen.add(path);
+    let st;
+    try { st = statSync(full); } catch { continue; }
+    const before = known.get(path);
+    if (before && before.size === st.size && before.mtime === Math.floor(st.mtimeMs)) continue;
+    // A file still being copied in changes size between scans; it's read once it has settled.
+    if (Date.now() - st.mtimeMs < 60_000) continue;
+    const row: Omit<UploadRow, "scanned_at"> = { path, size: st.size, mtime: Math.floor(st.mtimeMs), sha256: "", page_count: null, title: null, dois: "[]", arxiv: "[]", first_page: null, error: null };
+    try {
+      if (st.size > MAX_BYTES) throw new Error(`larger than ${MAX_BYTES / 1024 / 1024} MB`);
+      const bytes = new Uint8Array(readFileSync(full));
+      row.sha256 = sha256(bytes);
+      const doc = await extractPdf(bytes);
+      // Running heads and footers are where journals often print the DOI.
+      const pages = doc.pages.map((p, i) => ({ page: i + 1, text: [...(p.margins ?? []), ...p.paragraphs].join("\n") }));
+      const first = [...pages.slice(0, 3), ...(pages.length > 3 ? [pages[pages.length - 1]] : [])];
+      const ids = identifiersIn(first);
+      row.page_count = pages.length;
+      row.dois = JSON.stringify(ids.dois);
+      row.arxiv = JSON.stringify(ids.arxiv);
+      row.first_page = pages[0]?.text.slice(0, 4000) ?? null;
+    } catch (error) {
+      row.error = (error as Error).message;
+      if (!row.sha256) row.sha256 = `unread:${path}`;
+    }
+    s.db.prepare(`INSERT OR REPLACE INTO upload_files (path, size, mtime, sha256, page_count, title, dois, arxiv, first_page, error, scanned_at)
+      VALUES (@path, @size, @mtime, @sha256, @page_count, @title, @dois, @arxiv, @first_page, @error, @scanned_at)`).run({ ...row, scanned_at: now() });
+    scanned++;
+    log(`upload-paper: read ${path}\n`);
+  }
+  for (const path of known.keys()) if (!seen.has(path)) s.db.prepare("DELETE FROM upload_files WHERE path = ?").run(path);
+  setMeta(s.db, "uploads_scanned_at", now());
+  return { scanned };
+}
+
+export const uploadUrl = (s: Stores, sha: string) => `${s.config.selfUrl}/api/uploads/${sha}.pdf`;
+
+/** The file to serve for GET /api/uploads/<sha256>.pdf, checked again against its hash; null when there's none. */
+export function uploadFile(s: Stores, sha: string): Uint8Array | null {
+  if (!s.config.uploadDir || !/^[0-9a-f]{64}$/.test(sha)) return null;
+  const row = s.db.prepare("SELECT path FROM upload_files WHERE sha256 = ? AND error IS NULL LIMIT 1").get(sha) as { path: string } | undefined;
+  if (!row) return null;
+  try {
+    const bytes = new Uint8Array(readFileSync(join(s.config.uploadDir, row.path)));
+    return sha256(bytes) === sha ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+interface IntakeRow { status: string; item_key: string | null; detail: string | null }
+const intakeRow = (s: Stores, sha: string) => s.data.prepare("SELECT status, item_key, detail FROM intake WHERE ident = ?").get(ident(sha)) as IntakeRow | undefined;
+
+function record(s: Stores, u: UploadRow, row: { status: string; item_key?: string | null; doi?: string | null; detail?: unknown }, by?: string): void {
+  const t = now();
+  s.data.prepare(`INSERT INTO intake (ident, input, status, title, doi, item_key, detail, updated_by, created_at, updated_at)
+    VALUES (@ident, @input, @status, @title, @doi, @item_key, @detail, @by, @t, @t)
+    ON CONFLICT (ident) DO UPDATE SET input = excluded.input, status = excluded.status, title = COALESCE(excluded.title, title), doi = COALESCE(excluded.doi, doi),
+      item_key = COALESCE(excluded.item_key, item_key), detail = excluded.detail, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run({
+    ident: ident(u.sha256), input: u.path, status: row.status, title: u.title ?? basename(u.path), doi: row.doi ?? null, item_key: row.item_key ?? null,
+    detail: row.detail === undefined ? null : JSON.stringify(row.detail), by: by ?? null, t,
+  });
+}
+
+const ITEM_COLUMNS = "key, item_type, title, creators, year, venue, doi, citekey, pages, trashed";
+
+/** The Zotero paper already holding this very file (an indexed PDF with its hash), if any. */
+function holder(db: DB, sha: string): ItemRow | undefined {
+  return db.prepare(`SELECT ${ITEM_COLUMNS.split(", ").map((c) => `i.${c}`).join(", ")} FROM files f JOIN attachments a ON a.key = f.attachment_key
+    JOIN items i ON i.key = a.parent_key WHERE f.sha256 = ? AND f.status = 'indexed' AND a.trashed = 0 AND i.trashed = 0 LIMIT 1`).get(sha) as ItemRow | undefined;
+}
+
+function byDoi(db: DB, doi: string): ItemRow | undefined {
+  const want = doi.toLowerCase();
+  return (db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE trashed = 0 AND doi IS NOT NULL`).all() as ItemRow[]).find((r) => normalizeDoi(r.doi)?.toLowerCase() === want);
+}
+
+const hasPdf = (db: DB, key: string) => Boolean(db.prepare(`SELECT 1 FROM attachments WHERE parent_key = ? AND trashed = 0 AND content_type = 'application/pdf'
+  AND link_mode IN ('imported_file', 'imported_url') LIMIT 1`).get(key));
+
+/** The identifier to file by: a DOI on the first pages, else an arXiv id there; the last page's are references. */
+export function uploadIdentifier(u: UploadRow): { kind: "doi"; doi: string } | { kind: "arxiv"; arxiv: string } | null {
+  const early = (page: number) => page <= 3 && (u.page_count === null || u.page_count <= 3 || page < u.page_count);
+  const doi = (JSON.parse(u.dois) as { doi: string; page: number }[]).find((d) => early(d.page));
+  if (doi) return { kind: "doi", doi: doi.doi };
+  const arxiv = (JSON.parse(u.arxiv) as { id: string; page: number }[]).find((a) => early(a.page));
+  return arxiv ? { kind: "arxiv", arxiv: arxiv.id } : null;
+}
+
+export function uploadState(s: Stores, u: UploadRow): { state: UploadState; item?: ItemRow } {
+  if (u.error) return { state: "unreadable" };
+  const held = holder(s.db, u.sha256);
+  if (held) return { state: "filed", item: held };
+  const row = intakeRow(s, u.sha256);
+  if (row?.status === "skipped") return { state: "skipped" };
+  if (row?.status === "prepared") return { state: "prepared" };
+  if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm" };
+  const id = uploadIdentifier(u);
+  const item = id?.kind === "doi" ? byDoi(s.db, id.doi) : undefined;
+  if (item) return { state: hasPdf(s.db, item.key) ? "in_zotero" : "attach", item };
+  return { state: id ? "add" : "match" };
+}
+
+const rows = (db: DB) => db.prepare("SELECT * FROM upload_files ORDER BY path").all() as UploadRow[];
+
+function upload(s: Stores, ref: string): UploadRow {
+  const r = ref.trim();
+  const found = (s.db.prepare("SELECT * FROM upload_files WHERE sha256 = ? OR path = ?").all(r, r) as UploadRow[]);
+  if (!found.length) throw new ToolError(`${ref} isn't a file in the upload-paper folder. upload_worklist lists them, by path and sha256.`);
+  return found[0];
+}
+
+/** upload_worklist: the PDFs in the upload-paper folder, by where each stands. */
+export function uploadWorklist(s: Stores, args: { state?: UploadState; limit?: number } = {}) {
+  const list = rows(s.db).map((u) => {
+    const st = uploadState(s, u);
+    const id = uploadIdentifier(u);
+    const row = intakeRow(s, u.sha256);
+    return {
+      path: u.path, sha256: u.sha256, pages: u.page_count, title: u.title, state: st.state,
+      identifier: id ? (id.kind === "doi" ? `doi:${id.doi}` : `arXiv:${id.arxiv}`) : null,
+      ...(st.item ? { paper: st.item.key, citekey: st.item.citekey, zotero_title: st.item.title } : {}),
+      ...(u.error ? { error: u.error } : {}),
+      ...(st.state === "confirm" && row?.detail ? { candidates: (JSON.parse(row.detail) as Metadata[]).slice(0, 3).map((m) => ({ doi: m.doi, title: m.title, year: m.year })) } : {}),
+    };
+  });
+  const counts: Record<string, number> = {};
+  for (const r of list) counts[r.state] = (counts[r.state] ?? 0) + 1;
+  return {
+    folder: s.config.uploadDir ?? "off (PAPERS_UPLOAD_DIR)", scanned_at: getMeta(s.db, "uploads_scanned_at") ?? null, error: getMeta(s.db, "uploads_error") ?? null,
+    total: list.length, counts, files: (args.state ? list.filter((r) => r.state === args.state) : list).slice(0, args.limit ?? 50),
+    next: "file_uploads with a batch of paths or sha256s prepares the zotero-mcp calls for the owner to approve; doi confirms one file's match; skip takes files off the list. Clearing the folder is the owner's.",
+  };
+}
+
+export interface UploadFileArgs { files: string[]; doi?: string; skip?: boolean; reason?: string; collection?: string }
+
+/**
+ * file_uploads: the zotero-mcp calls that file a batch of uploaded PDFs, for an agent to make once the owner
+ * approves. A file whose DOI or arXiv id names a record whose title is printed on its first page is added with
+ * the file as its PDF, or attached to the paper Zotero already has without one; any other waits for a person.
+ */
+export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) {
+  const collection = args.collection?.trim() || s.config.stagingCollection;
+  const list = [...new Map(args.files.map((f) => upload(s, f)).map((u) => [u.sha256, u])).values()];
+  if (args.doi && list.length !== 1) throw new ToolError("doi confirms one file's match: pass a single file with it.");
+  const config = { contactEmail: s.config.contactEmail };
+  const results: Record<string, unknown>[] = [];
+  const batch: { path: string; calls: Call[] }[] = [];
+  for (const u of list) {
+    const base = { path: u.path, sha256: u.sha256 };
+    if (args.skip) {
+      record(s, u, { status: "skipped", detail: args.reason ? { reason: args.reason } : undefined }, by);
+      results.push({ ...base, action: "skipped" });
+      continue;
+    }
+    const st = uploadState(s, u);
+    if (st.state === "unreadable") { results.push({ ...base, action: "unreadable", note: u.error }); continue; }
+    if (st.state === "filed") { results.push({ ...base, action: "filed", paper: st.item!.key, note: "This very file is already a Zotero PDF, indexed here." }); continue; }
+    if (st.state === "in_zotero" && !args.doi) {
+      results.push({ ...base, action: "in_zotero", paper: st.item!.key, citekey: st.item!.citekey, note: "Zotero has this paper with a PDF already. skip takes the file off the list." });
+      continue;
+    }
+    if (st.state === "attach" && !args.doi) {
+      const call: Call = { tool: "zotero_attach_file", arguments: { item_key: st.item!.key, url: uploadUrl(s, u.sha256) } };
+      record(s, u, { status: "prepared", item_key: st.item!.key, doi: normalizeDoi(st.item!.doi), detail: [call] }, by);
+      batch.push({ path: u.path, calls: [call] });
+      results.push({ ...base, action: "attach", paper: st.item!.key, citekey: st.item!.citekey, zotero_title: st.item!.title });
+      continue;
+    }
+    const id = args.doi ? { kind: "doi" as const, doi: normalizeDoi(args.doi) ?? args.doi } : uploadIdentifier(u);
+    let metadata: Metadata | null = null;
+    try {
+      if (id?.kind === "doi") metadata = await lookupDoi(id.doi, config);
+      else if (id?.kind === "arxiv") metadata = (await lookupArxiv(id.arxiv, config))?.metadata ?? null;
+    } catch (error) {
+      if (!(error instanceof LookupError)) throw error;
+      results.push({ ...base, action: "error", note: `The lookup failed (${error.message}); try again later.` });
+      continue;
+    }
+    if (!metadata || (!args.doi && !titleOnPage(metadata.title, u.first_page ?? ""))) {
+      let found: Metadata[] = [];
+      // The first line long enough to be a title, else the file's name.
+      const query = ((u.first_page ?? "").split("\n").find((l) => l.trim().length > 15 && !/^(doi|https?:|©|copyright)/i.test(l.trim())) ?? basename(u.path, ".pdf")).slice(0, 300);
+      try { found = await searchReference(query, config); } catch (error) { if (!(error instanceof LookupError)) throw error; }
+      const options = [...(metadata ? [metadata] : []), ...found.filter((f) => f.doi !== metadata?.doi)].slice(0, 5);
+      record(s, u, { status: options.length ? "confirm" : "not_found", detail: options }, by);
+      results.push({
+        ...base, action: "confirm",
+        note: metadata ? `${id!.kind === "doi" ? `DOI ${id!.doi}` : "Its arXiv id"} names "${metadata.title}", which isn't printed on the file's first page. A person confirms the right one (pass its DOI as doi).`
+          : id ? `No record for its ${id.kind}. A person confirms a match (pass its DOI as doi).` : "No DOI or arXiv id on its first pages. A person confirms a match (pass its DOI as doi).",
+        candidates: options.map((o) => ({ doi: o.doi, title: o.title, authors: o.authors.slice(0, 3), year: o.year, venue: o.venue })),
+      });
+      continue;
+    }
+    if (!(PAPER_TYPES as readonly string[]).includes(metadata.item_type)) {
+      results.push({ ...base, action: "not_a_paper", note: `${metadata.source} has it as a ${metadata.item_type}. Books go in upload-book; skip takes it off this list.` });
+      continue;
+    }
+    const existing = metadata.doi ? byDoi(s.db, metadata.doi) : undefined;
+    if (existing) {
+      if (hasPdf(s.db, existing.key)) { results.push({ ...base, action: "in_zotero", paper: existing.key, citekey: existing.citekey }); continue; }
+      const call: Call = { tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } };
+      record(s, u, { status: "prepared", item_key: existing.key, doi: metadata.doi, detail: [call] }, by);
+      batch.push({ path: u.path, calls: [call] });
+      results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey, zotero_title: existing.title });
+      continue;
+    }
+    const source = metadata.doi ? { source: metadata.doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
+    const calls: Call[] = [
+      { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
+      { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256) } },
+    ];
+    record(s, u, { status: "prepared", doi: metadata.doi, detail: calls }, by);
+    batch.push({ path: u.path, calls });
+    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi: metadata.doi });
+  }
+  return {
+    collection, files: results, batch,
+    then: batch.length
+      ? "Show the owner the batch; once approved, make each file's calls in order with zotero-mcp, putting the key zotero_add_item returned in place of \"<the key zotero_add_item returned>\". zotero-mcp downloads each file from papers-mcp. A file counts as filed once its PDF is indexed here (the refresh tool does it at once); then the owner can clear it from the folder."
+      : "Nothing to file in this batch.",
+  };
+}

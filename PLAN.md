@@ -120,8 +120,17 @@ PDF attached, the paper indexed.
    Calibre copy is a separate step in corpus-mcp, done by a person. Until a
    paper moves, corpus-mcp keeps searching it and cites it with the matched
    Zotero record, so nothing breaks mid-migration.
+4. **From the upload-paper folder** (added 2026-12-07). The owner sorts new
+   files into sibling folders on the Synology: `upload-paper` for papers,
+   `upload-book` for books (corpus-mcp's), and `upload` for anything unsorted.
+   A file in `upload-paper` is a paper by the owner's say-so, so nothing
+   guesses paper or book; it is still matched. Its DOI or arXiv id is read from
+   its first pages and accepted when the record's title is printed there;
+   otherwise a person confirms. papers-mcp mounts the folder read-only
+   (`/mnt/upload-paper` in CT 129), knows a file is filed when an indexed
+   Zotero PDF has its SHA-256, and leaves clearing the folder to the owner.
 
-An admin intake page shows the queue from all three routes, each with its
+An admin intake page shows the queue from all four routes, each with its
 match, its PDF source, and Approve / Skip.
 
 ## Reading
