@@ -1,4 +1,5 @@
 import { reanchorAnchors } from "./anchors.js";
+import { reconcileCalibre, syncCandidates } from "./calibre.js";
 import { now, setMeta } from "./db.js";
 import { publishSnapshot } from "./public/snapshot.js";
 import { type IndexResult, indexPapers } from "./indexer.js";
@@ -29,6 +30,17 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {})
   } catch (error) {
     setMeta(s.db, "index_error", (error as Error).message);
     out.error = [out.error, (error as Error).message].filter(Boolean).join("; ");
+  }
+  // The Calibre migration: corpus-mcp's candidates, then which of them are now filed and indexed here.
+  try {
+    const problem = await syncCandidates(s);
+    setMeta(s.db, "calibre_error", problem);
+    if (problem) log(`Calibre candidates not copied: ${problem}\n`);
+    const marked = reconcileCalibre(s);
+    if (marked) log(`Calibre: ${marked} filed.\n`);
+  } catch (error) {
+    setMeta(s.db, "calibre_error", (error as Error).message);
+    log(`Calibre candidates failed: ${(error as Error).message}\n`);
   }
   if (s.config.public.level === "catalogue") {
     try {

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { JWTVerifyGetKey } from "jose";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { filedFeed } from "./calibre.js";
 import { anchorChanges, deleteAnchor, itemsFeed, storeAnchor, verifyPassage, type ApiAnswer } from "./anchors.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
@@ -24,6 +25,7 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
  *   POST /api/verify, POST /api/anchors, DELETE /api/anchors/<quote_id>, GET /api/anchors/changes?since=N,
  *   GET /api/papers/items       LAN only: quote-mcp's checks and anchors, and its list of papers with text (src/anchors.ts)
+ *   GET /api/papers/filed       LAN only: corpus-mcp's list of Calibre records filed and indexed here, or returned (src/calibre.ts)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
  *   GET /admin/papers/<key>[/read|/pages]
@@ -69,9 +71,9 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
           if (req.headers["if-none-match"] === feed.etag) return void res.writeHead(304, { etag: feed.etag }).end();
           return void res.writeHead(200, { "content-type": "application/json", etag: feed.etag }).end(req.method === "HEAD" ? undefined : feed.body);
         }
-        if (url.pathname === "/api/papers/items") {
+        if (url.pathname === "/api/papers/items" || url.pathname === "/api/papers/filed") {
           if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { ...json, allow: "GET, HEAD" }).end();
-          const feed = itemsFeed(s);
+          const feed = url.pathname === "/api/papers/items" ? itemsFeed(s) : filedFeed(s);
           if (req.headers["if-none-match"] === feed.etag) return void res.writeHead(304, { etag: feed.etag }).end();
           return void res.writeHead(200, { "content-type": "application/json", etag: feed.etag }).end(req.method === "HEAD" ? undefined : feed.body);
         }
