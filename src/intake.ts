@@ -420,7 +420,8 @@ function calibreSection(s: Stores): string {
 /** The upload-paper folder's PDFs (src/uploads.ts), grouped by where each stands. */
 function uploadSection(s: Stores): string {
   const w = uploadWorklist(s, { limit: 5000 });
-  if (!w.total) {
+  // Unreadable folder: the rows are from the last scan and can't be served, so none is listed as actionable.
+  if (!w.total || w.error) {
     return `<section><h2>From upload-paper</h2><p class="empty">${w.error ? `Not scanned: ${esc(w.error)}` : s.config.uploadDir ? "No PDFs in the folder." : "The folder is off (PAPERS_UPLOAD_DIR)."}</p></section>`;
   }
   const label: Record<string, string> = {

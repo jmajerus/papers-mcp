@@ -77,15 +77,19 @@ export async function scanUploads(s: Stores, log: (text: string) => void = () =>
   if (!root) {
     // Turned off: what an earlier scan listed goes, since none of it can be served now.
     s.db.prepare("DELETE FROM upload_files").run();
+    setMeta(s.db, "uploads_error", null);
     return { scanned: 0 };
   }
-  if (!existsSync(root)) return { scanned: 0, error: `${root} isn't mounted` };
+  // Recorded here, so filing and the intake page know the listed files can't be served until it's back.
+  const fail = (error: string) => { setMeta(s.db, "uploads_error", error); return { scanned: 0, error }; };
+  if (!existsSync(root)) return fail(`${root} isn't mounted`);
   let paths: string[];
   try {
     paths = walk(root);
   } catch (error) {
-    return { scanned: 0, error: `${root} can't be read: ${(error as Error).message}` };
+    return fail(`${root} can't be read: ${(error as Error).message}`);
   }
+  setMeta(s.db, "uploads_error", null);
   const known = new Map((s.db.prepare("SELECT path, size, mtime FROM upload_files").all() as { path: string; size: number; mtime: number }[]).map((r) => [r.path, r]));
   const seen = new Set<string>();
   let scanned = 0;
@@ -168,7 +172,9 @@ const hasPdf = (db: DB, key: string) => Boolean(db.prepare(`SELECT 1 FROM attach
 
 /** The identifier to file by: a DOI on the first pages, else an arXiv id there; the last page's are references. */
 export function uploadIdentifier(u: UploadRow): { kind: "doi"; doi: string } | { kind: "arxiv"; arxiv: string } | null {
-  const early = (page: number) => page <= 3 && (u.page_count === null || u.page_count <= 3 || page < u.page_count);
+  // The last page holds references, so its identifiers never count, however short the file; a one-page file's
+  // only page is its first.
+  const early = (page: number) => page <= 3 && (u.page_count === null || u.page_count === 1 || page < u.page_count);
   const doi = (JSON.parse(u.dois) as { doi: string; page: number }[]).find((d) => early(d.page));
   if (doi) return { kind: "doi", doi: doi.doi };
   const arxiv = (JSON.parse(u.arxiv) as { id: string; page: number }[]).find((a) => early(a.page));
@@ -230,6 +236,8 @@ export interface UploadFileArgs { files: string[]; doi?: string; skip?: boolean;
  * the file as its PDF, or attached to the paper Zotero already has without one; any other waits for a person.
  */
 export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) {
+  const unread = getMeta(s.db, "uploads_error");
+  if (unread && !args.skip) throw new ToolError(`The upload-paper folder can't be read now (${unread}), so zotero-mcp couldn't fetch the files. Try again once it's back.`);
   const collection = args.collection?.trim() || s.config.stagingCollection;
   const list = [...new Map(args.files.map((f) => upload(s, f)).map((u) => [u.sha256, u])).values()];
   if (args.doi && list.length !== 1) throw new ToolError("doi confirms one file's match: pass a single file with it.");
@@ -246,6 +254,14 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     const st = uploadState(s, u);
     if (st.state === "unreadable") { results.push({ ...base, action: "unreadable", note: u.error }); continue; }
     if (st.state === "filed") { results.push({ ...base, action: "filed", paper: st.item!.key, note: "This very file is already a Zotero PDF, indexed here." }); continue; }
+    // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
+    if (st.state === "prepared" && !args.doi) {
+      const row = intakeRow(s, u.sha256);
+      const calls = row?.detail ? (JSON.parse(row.detail) as Call[]) : [];
+      batch.push({ path: u.path, calls });
+      results.push({ ...base, action: "prepared", ...(row?.item_key ? { paper: row.item_key } : {}), note: "Prepared earlier: these are the same calls. Once they're made, the next refresh shows the file as filed." });
+      continue;
+    }
     // Every file is looked up and its title checked, even one whose identifier Zotero has: a mis-read DOI
     // mustn't attach the file to the wrong paper.
     const id = args.doi ? { kind: "doi" as const, doi: normalizeDoi(args.doi) ?? args.doi } : uploadIdentifier(u);

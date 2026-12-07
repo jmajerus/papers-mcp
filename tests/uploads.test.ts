@@ -167,9 +167,33 @@ describe("the folder", () => {
   });
 
   it("waits for a file still being copied in, and says when the folder isn't there", async () => {
+    put("settled.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(12)]]);
     writeFileSync(join(dir, "fresh.pdf"), makePdf([["Fresh", prose(7)]]));
-    expect(await scanUploads(s)).toEqual({ scanned: 0 });
+    expect(await scanUploads(s)).toEqual({ scanned: 1 });
+    const root = s.config.uploadDir;
     s.config = { ...s.config, uploadDir: join(dir, "missing") };
     expect((await scanUploads(s)).error).toContain("isn't mounted");
+    // The last scan's rows stay, but nothing is offered for filing while the folder is away.
+    expect(await intakePage(s)).toContain("Not scanned:");
+    await expect(fileUploads(s, { files: ["settled.pdf"] })).rejects.toThrow("can't be read now");
+    s.config = { ...s.config, uploadDir: root };
+    await scanUploads(s);
+    expect((await fileUploads(s, { files: ["settled.pdf"] })).files[0].action).toBe("add");
+  });
+
+  it("gives the same calls when a prepared file is filed again", async () => {
+    put("again.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(13)]]);
+    await scanUploads(s);
+    const first = await fileUploads(s, { files: ["again.pdf"] });
+    const second = await fileUploads(s, { files: ["again.pdf"] });
+    expect(second.files[0].action).toBe("prepared");
+    expect(second.batch).toEqual(first.batch);
+  });
+
+  it("never files a short PDF by the DOI on its last page", async () => {
+    put("short.pdf", [["Occupational Mobility and Meaning", prose(14)], ["References", "doi:10.1000/work.7"]]);
+    put("single.pdf", [["Occupational Mobility and Meaning", "doi:10.1000/work.7", prose(15)]]);
+    await scanUploads(s);
+    expect(Object.fromEntries(uploadWorklist(s).files.map((f) => [f.path, f.state]))).toEqual({ "short.pdf": "match", "single.pdf": "add" });
   });
 });
