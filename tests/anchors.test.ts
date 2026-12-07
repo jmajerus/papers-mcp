@@ -5,7 +5,7 @@ import { type Anchor, anchorChanges, deleteAnchor, itemsFeed, reanchorAnchors, s
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Stores } from "../src/papers.js";
-import { serveHttp } from "../src/server.js";
+import { savedBy, serveHttp } from "../src/server.js";
 
 /** quote-mcp's verify, anchors, change feed, and items feed (src/anchors.ts). */
 
@@ -261,6 +261,8 @@ describe("the Reader's quotes, through quote-mcp", () => {
     expect((await save({ text: "x" }, { "sec-fetch-site": "cross-site", "content-type": "application/json" })).status).toBe(403);
     expect((await save({ text: "x" }, { "sec-fetch-site": "same-origin", "content-type": "text/plain" })).status).toBe(415);
     expect((await save({ text: "" })).status).toBe(400);
+    expect(savedBy({ via: "access", email: "a@example.org", subject: "s1" })).toBe("a@example.org");
+    expect(savedBy({ via: "access", subject: "s1" })).toBe("access:s1");
     const redirect = await fetch(`${base}/admin/quotes/9`, { redirect: "manual" });
     expect(redirect.headers.get("location")).toBe(`${quoteMcp}/admin/quotes/9`);
   });

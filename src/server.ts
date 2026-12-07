@@ -108,7 +108,7 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         // Only from the Reader's own page, as JSON.
         if (!sameOrigin(req)) return void res.writeHead(403, json).end(JSON.stringify({ error: "Save from the Reader." }));
         if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return void res.writeHead(415, json).end(JSON.stringify({ error: "Send JSON." }));
-        const answer = await saveQuote(s, decodeURIComponent(save[1]), await readJson(req), ("email" in who && who.email) || "LAN");
+        const answer = await saveQuote(s, decodeURIComponent(save[1]), await readJson(req), savedBy(who));
         return void res.writeHead(answer.status, json).end(JSON.stringify(answer.body));
       }
       const quote = url.pathname.match(/^\/admin\/quotes\/(\d+)$/);
@@ -206,6 +206,12 @@ async function quoteApi(s: Stores, req: http.IncomingMessage, url: URL): Promise
     return deleteAnchor(s, Number(one[1]));
   }
   return null;
+}
+
+/** Who saves a quote: the Access email, else the Access subject; "LAN" only for a request that came over the LAN. */
+export function savedBy(who: { via: string; email?: string; subject?: string }): string {
+  if (who.via === "lan") return "LAN";
+  return who.email || `access:${who.subject}`;
 }
 
 /** The Reader's save: the selection, checked and saved by quote-mcp as the person signed in. */
