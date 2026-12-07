@@ -1,17 +1,20 @@
 import { intakePage, intakeWorklist } from "../intake.js";
 import { type Stores, papersStatus } from "../papers.js";
 import { esc, frame, num } from "./layout.js";
+import { INTAKE_CSS, INTAKE_SCRIPT } from "./intakeForms.js";
 import { collectionChoices } from "./reading.js";
 
 /**
  * The admin pages, on the main port (the LAN, or Cloudflare Access through the tunnel): everything papers-mcp
- * knows, for a person. They read the index and data.db and change nothing.
+ * knows, for a person. They read the index and data.db; the intake page's upload-paper and Calibre forms file
+ * through zotero-mcp (src/web/intakeForms.ts).
  *
  *   /admin           the dashboard: counts, the last sync and index, errors, intake, the public catalogue, and a
  *                    "Sync with Zotero now" button (POST /admin/refresh, src/server.ts)
  *   /admin/papers    every paper with its PDFs' state, page-label source, and problems; filters by collection,
  *                    year, and venue; links to each paper's page and the Reader (src/web/reading.ts)
- *   /admin/intake    the intake worklist (what intake_worklist returns)
+ *   /admin/intake    the intake worklist (what intake_worklist returns), and the forms that file PDFs from the
+ *                    upload-paper folder and Calibre (POST /admin/intake/uploads and /admin/intake/calibre)
  */
 
 export interface AdminContext { who?: string; publicUrl?: string | null; publicPapers?: number | null; publicBuiltAt?: string | null; publicLevel: string }
@@ -122,6 +125,6 @@ ${list.length ? `<div class="scroll"><table><thead><tr><th>Citekey</th><th>Year<
   return page(c, "Papers", "/admin/papers", body);
 }
 
-export async function adminIntake(s: Stores, c: AdminContext): Promise<string> {
-  return page(c, "Intake", "/admin/intake", await intakePage(s));
+export async function adminIntake(s: Stores, c: AdminContext, done: { uploads?: string | null; calibre?: string | null } = {}): Promise<string> {
+  return page(c, "Intake", "/admin/intake", await intakePage(s, done), { css: INTAKE_CSS, script: INTAKE_SCRIPT });
 }

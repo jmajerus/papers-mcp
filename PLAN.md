@@ -126,12 +126,18 @@ PDF attached, the paper indexed.
    A file in `upload-paper` is a paper by the owner's say-so, so nothing
    guesses paper or book; it is still matched. Its DOI or arXiv id is read from
    its first pages and accepted when the record's title is printed there;
-   otherwise a person confirms. papers-mcp mounts the folder read-only
-   (`/mnt/upload-paper` in CT 129), knows a file is filed when an indexed
-   Zotero PDF has its SHA-256, and leaves clearing the folder to the owner.
+   otherwise a person confirms. papers-mcp mounts the folder
+   (`/mnt/upload-paper` in CT 129; read-write since 2026-12-07, so the
+   intake page can upload into it), only ever adds files, knows a file is
+   filed when an indexed Zotero PDF has its SHA-256, and leaves clearing the
+   folder to the owner.
 
 An admin intake page shows the queue from all four routes, each with its
-match, its PDF source, and Approve / Skip.
+match, its PDF source, and Approve / Skip. Decided 2026-12-07: for the
+upload-paper and Calibre routes, the page files. Look up shows what filing
+each would do; File in Zotero has papers-mcp make the prepared calls through
+zotero-mcp's MCP endpoint on the LAN, the click being the owner's approval.
+zotero-mcp is still the only thing that writes to Zotero.
 
 ## Reading
 
@@ -206,7 +212,8 @@ Paperless.
    attached through zotero-mcp, after approval, as a new paper's would be.
    Decided 2026-12-06: an agent files. `file_paper` returns the zotero-mcp
    calls and an agent the owner approves makes them, so papers-mcp holds no
-   Zotero credential and the intake page is read-only. For papers already in
+   Zotero credential. (Since 2026-12-07 the intake page files uploads and
+   Calibre records itself, through zotero-mcp; see route 4.) For papers already in
    Zotero, zotero-mcp's `zotero_attach_file` gained `open_access: true` (fork
    branch `feat/attach-open-access`, on the LAN build). First check, on
    2026-12-06: of the papers without a PDF, 64 have a free copy per OpenAlex,

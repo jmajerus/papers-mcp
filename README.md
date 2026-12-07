@@ -46,12 +46,18 @@ preprint, an author manuscript, a translation), and `cite_passage` says so.
 
 ## Intake
 
-papers-mcp never writes to Zotero. `file_paper` returns `zotero_add_item` calls (into `Papers MCP/Staging`,
+papers-mcp never writes to Zotero itself: zotero-mcp does. `file_paper` returns `zotero_add_item` calls (into `Papers MCP/Staging`,
 with `if_exists: "file"` so nothing is duplicated) and `zotero_attach_file` calls with `open_access: true`
 (a [zotero-mcp fork](https://github.com/jmajerus/zotero-mcp/tree/feat/attach-open-access) option that finds an
 existing item's free PDF from its DOI). An agent shows the owner what will be filed and makes the calls.
 A pasted reference is filed only once a person confirms its DOI. The intake page (`/admin/intake`) shows the
-worklist and changes nothing.
+worklist. Its upload-paper and Calibre sections are forms: tick files, **Look up** shows what filing each would do,
+and **File selected in Zotero** makes the prepared calls through zotero-mcp's MCP endpoint on the LAN
+(`PAPERS_ZOTERO_MCP_URL`, default `http://zotero-mcp.localdomain:8000/mcp`; `off` leaves the calls to an agent).
+Pressing it is the owner's approval. Each filing is claimed before its calls are made, so a second press, another
+tab, or an agent can't make them again. A call zotero-mcp refuses wasn't made: the filing keeps the calls not yet made,
+with the new item's key filled in, and can be filed again. A call cut off on the way may have been made, so that
+filing waits for a person, who checks Zotero and then retries it or marks it sent (src/zoteroMcp.ts).
 
 Lookups use Crossref, OpenAlex, arXiv, and PubMed with a generic user agent and no contact details. Setting
 `PAPERS_CONTACT_EMAIL` sends one to Crossref and OpenAlex (their faster pools) and turns on Unpaywall, which
@@ -112,7 +118,7 @@ against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep w
 (src/anchors.ts). For the Calibre migration, each refresh copies corpus-mcp's list of Calibre records that look like
 papers (`PAPERS_CORPUS_URL`), the `calibre_worklist` and `file_calibre_papers` tools prepare batches of zotero-mcp calls
 for the owner to approve, and `GET /api/papers/filed` tells corpus-mcp which records are filed here (src/calibre.ts). PDFs put in the
-`upload-paper` folder (`PAPERS_UPLOAD_DIR`, mounted read-only) are papers by the owner's say-so: each refresh reads new
+`upload-paper` folder (`PAPERS_UPLOAD_DIR`; put there on the NAS or uploaded from the intake page) are papers by the owner's say-so: each refresh reads new
 ones for their DOI or arXiv id, `upload_worklist` and `file_uploads` prepare batches the same way, and zotero-mcp
 downloads each file from `GET /api/uploads/<sha256>.pdf` (src/uploads.ts). `/admin` is the admin area (on the LAN or through Access). After the first deploy, add a Cloudflare Access application for
 the host and add it to the Authoring MCP portal.

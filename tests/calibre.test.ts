@@ -4,6 +4,8 @@ import { loadConfig } from "../src/config.js";
 import { getMeta, openData, openIndex } from "../src/db.js";
 import { intakePage, intakeWorklist } from "../src/intake.js";
 import type { Stores } from "../src/papers.js";
+import { calibreAction } from "../src/web/intakeForms.js";
+import { setZoteroConnector } from "../src/zoteroMcp.js";
 
 /** The Calibre migration (src/calibre.ts), against stand-ins for corpus-mcp's candidates feed and Crossref. */
 
@@ -67,7 +69,7 @@ beforeEach(() => {
   putItem("ZNOPDF01", { title: "Matched Without PDF" });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); setZoteroConnector(null); });
 
 describe("matching rules", () => {
   it("files by an identifier on the first pages only", () => {
@@ -124,10 +126,10 @@ describe("a batch", () => {
     const action = Object.fromEntries(out.records.map((r) => [r.calibre_uuid, r.action]));
     expect(action).toEqual({ "u-new": "add", "u-zot": "attach", "u-wrong": "confirm", "u-late": "confirm", "u-have": "filed" });
     const add = out.batch.find((b) => b.calibre_uuid === "u-new")!.calls;
-    expect(add.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_update_item"]);
+    expect(add.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update"]);
     expect(add[0].arguments).toMatchObject({ source: "10.1000/new.1", source_type: "doi", attach_mode: "none", if_exists: "file", collections: ["Papers MCP/Staging"] });
     expect(add[1].arguments).toEqual({ item_key: "<the key zotero_add_item returned>", url: `${CORPUS}/api/papers/candidates/u-new/file` });
-    expect(JSON.stringify(add[2].arguments)).toContain("Calibre UUID: u-new");
+    expect(add[2].arguments).toEqual({ item_keys: ["<the key zotero_add_item returned>"], set_keys: { "Calibre UUID": "u-new" } });
     expect(out.batch.find((b) => b.calibre_uuid === "u-zot")!.calls).toEqual([
       { tool: "zotero_attach_file", arguments: { item_key: "ZNOPDF01", url: `${CORPUS}/api/papers/candidates/u-zot/file` } },
     ]);
@@ -140,6 +142,29 @@ describe("a batch", () => {
     const again = await fileCalibrePapers(s, { calibre: ["u-new", "u-zot"] });
     expect(again.records.map((r) => r.action)).toEqual(["prepared", "prepared"]);
     expect(again.batch).toEqual(out.batch.filter((b) => b.calibre_uuid === "u-new" || b.calibre_uuid === "u-zot"));
+  });
+
+  it("files from the intake page: the new item's key goes into each later call, and returns books", async () => {
+    await fileCalibrePapers(s, { calibre: ["u-new"] });
+    const calls: { tool: string; args: Record<string, unknown> }[] = [];
+    setZoteroConnector(async () => ({
+      async call(tool, args) { calls.push({ tool, args }); return tool === "zotero_add_item" ? "Item key: `NEWKEY02`" : "Done."; },
+      async close() {},
+    }));
+    const out = await calibreAction(s, new URLSearchParams([["do", "file"], ["record", "u-new"]]));
+    expect(out.message).toContain("Sent 1 filing");
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update"]);
+    expect(calls[2].args).toEqual({ item_keys: ["NEWKEY02"], set_keys: { "Calibre UUID": "u-new" } });
+    expect(calibreWorklist(s, { state: "sent" }).records.map((r) => r.calibre_uuid)).toEqual(["u-new"]);
+    // Sent is final until the refresh shows it filed: nothing is prepared again.
+    const again = await fileCalibrePapers(s, { calibre: ["u-new"] });
+    expect(again.records[0].action).toBe("sent");
+    expect(again.batch).toEqual([]);
+    // A stale tick can't return it as a book either.
+    expect((await calibreAction(s, new URLSearchParams([["do", "return"], ["record", "u-new"]]))).message).toBe("Returned 0 records to corpus-mcp as books. 1 record not returned: filing under way or done.");
+    expect(calibreWorklist(s, { state: "sent" }).records.map((r) => r.calibre_uuid)).toEqual(["u-new"]);
+    expect((await calibreAction(s, new URLSearchParams([["do", "return"], ["record", "u-wrong"], ["record", "u-late"]]))).message).toBe("Returned 2 records to corpus-mcp as books.");
+    expect(calibreWorklist(s).returned).toBe(2);
   });
 
   it("files a confirmed DOI for one record, and keeps returned records as books", async () => {
