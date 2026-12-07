@@ -16,8 +16,9 @@ export async function refresh(s: Stores, log: (text: string) => void = () => {},
   const lines: string[] = [];
   const stages: string[] = [];
   const out = await refreshSteps(s, (text) => { lines.push(text.trimEnd()); log(text); }, stages);
-  // The run's errors, every stage's: the sync and index (out.error), and upload-paper, Calibre, and the catalogue.
-  const errors = [out.error, ...stages].filter(Boolean).join("; ") || null;
+  // The run's errors, every stage's: the sync (out.error), the index's own (a PDF it couldn't read, no WebDAV),
+  // then collections, upload-paper, Calibre, and the catalogue.
+  const errors = [...new Set([out.error, ...(out.index?.errors ?? []), ...stages].filter(Boolean))].join("; ") || null;
   try {
     s.db.prepare(`INSERT INTO refresh_runs (trigger, started_at, finished_at, ms, fetched, removed, indexed, failed, error, log)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(trigger, new Date(started).toISOString(), now(), Date.now() - started, out.sync?.fetched ?? null,
@@ -33,8 +34,11 @@ async function refreshSteps(s: Stores, log: (text: string) => void, stages: stri
   try {
     out.sync = await syncZotero(s.db, s.config.zotero);
     log(`Zotero: ${out.sync.full ? "full" : "incremental"} sync, ${out.sync.fetched} fetched, ${out.sync.removed} removed, version ${out.sync.version}.\n`);
-    // Only the papers list's filter needs them, so a failure here is logged and nothing more.
-    await syncCollections(s.db, s.config.zotero).catch((error: Error) => log(`Zotero collections not fetched: ${error.message}\n`));
+    // Only the collection pages need them, so a failure here doesn't stop the refresh; it's the run's error all the same.
+    await syncCollections(s.db, s.config.zotero).catch((error: Error) => {
+      log(`Zotero collections not fetched: ${error.message}\n`);
+      stages.push(`Zotero collections: ${error.message}`);
+    });
   } catch (error) {
     // Index what the last sync knew: the files may still have changed.
     out.error = (error as Error).message;

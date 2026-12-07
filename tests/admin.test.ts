@@ -130,11 +130,15 @@ describe("quotes and history", () => {
   it("counts a later stage's failure as an error, as the filter and the summary both do", async () => {
     vi.stubGlobal("fetch", async () => new Response("{}", { status: 200, headers: { "last-modified-version": "1" } }));
     const before = s.db.prepare("SELECT MAX(id) FROM refresh_runs").pluck().get() as number;
+    putItem("A5", { title: "Waiting For Its File", venue: "Social Forces", year: 2020 });
+    s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode, md5) VALUES ('PA5', 1, 'A5', 'application/pdf', 'imported_file', 'abc')").run();
     await refresh({ ...s, config: { ...s.config, webdav: null, uploadDir: "/nonexistent/upload-paper" } }, () => {}, "api");
     vi.unstubAllGlobals();
     const run = s.db.prepare("SELECT trigger, error FROM refresh_runs WHERE id > ?").get(before) as { trigger: string; error: string };
     expect(run.trigger).toBe("api");
     expect(run.error).toContain("upload-paper: /nonexistent/upload-paper isn't mounted");
+    // The index's own error: a PDF waits, and there's no WebDAV to read it from.
+    expect(run.error).toContain("PAPERS_WEBDAV_URL");
     const html = adminSyncLog(s, c, new URLSearchParams());
     const runs = s.db.prepare("SELECT COUNT(*) FROM refresh_runs WHERE error IS NOT NULL OR failed > 0").pluck().get() as number;
     expect(html).toContain(`${runs} with errors`);
