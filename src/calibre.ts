@@ -44,7 +44,12 @@ export const fileUrl = (s: Stores, uuid: string) => `${s.config.corpusUrl}/api/p
  * Before corpus-mcp serves the list (404), there are simply none.
  */
 export async function syncCandidates(s: Stores): Promise<string | null> {
-  if (!s.config.corpusUrl) return null;
+  // With corpus-mcp off, or no longer serving the list, there are no candidates: an old copy would hand out
+  // file URLs that can't be fetched.
+  if (!s.config.corpusUrl) {
+    clearCandidates(s);
+    return null;
+  }
   const etag = getMeta(s.db, "calibre_etag");
   let res: Response;
   try {
@@ -55,6 +60,7 @@ export async function syncCandidates(s: Stores): Promise<string | null> {
   if (res.status === 304) return null;
   if (res.status === 404) {
     await res.body?.cancel();
+    clearCandidates(s);
     return null;
   }
   if (!res.ok) {
@@ -75,6 +81,13 @@ export async function syncCandidates(s: Stores): Promise<string | null> {
     setMeta(s.db, "calibre_synced_at", now());
   })();
   return null;
+}
+
+function clearCandidates(s: Stores): void {
+  s.db.transaction(() => {
+    s.db.prepare("DELETE FROM calibre_candidates").run();
+    setMeta(s.db, "calibre_etag", null);
+  })();
 }
 
 interface CandidateRow {
@@ -209,10 +222,8 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
       results.push({ ...base, action: "filed", paper: now_.item!.key, note: "Already in Zotero with a PDF: nothing to file. corpus-mcp retires the Calibre copy once it's indexed here." });
       continue;
     }
-    if (now_.state === "returned") {
-      results.push({ ...base, action: "returned", note: "Returned as a book. Pass it again without return_as_book to file it after all." });
-      record(s, c, { status: "match" }, by);
-    }
+    // Returned earlier and passed again without return_as_book: the owner wants it filed after all.
+    if (now_.state === "returned") record(s, c, { status: "match" }, by);
     if (now_.state === "in_zotero_not_paper" && !args.doi) {
       results.push({ ...base, action: "in_zotero_not_paper", note: `corpus-mcp matches it to Zotero item ${c.zotero!.key}, which papers-mcp doesn't index (not a paper type). If it's a book, return it with return_as_book.` });
       continue;

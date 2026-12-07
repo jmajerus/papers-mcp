@@ -92,6 +92,23 @@ describe("the candidates feed", () => {
     expect(getMeta(s.db, "calibre_etag")).toBe('"v1"');
   });
 
+  it("drops the copy when corpus-mcp is turned off or stops serving the list", async () => {
+    await syncCandidates(s);
+    s.config = { ...s.config, corpusUrl: null };
+    expect(await syncCandidates(s)).toBeNull();
+    expect(calibreWorklist(s).total).toBe(0);
+    expect(getMeta(s.db, "calibre_etag")).toBeUndefined();
+    s.config = { ...s.config, corpusUrl: CORPUS };
+    await syncCandidates(s);
+    expect(calibreWorklist(s).total).toBe(6);
+    const saved = feedEtag;
+    feedEtag = "gone";
+    vi.stubGlobal("fetch", async () => new Response("", { status: 404 }));
+    await syncCandidates(s);
+    expect(calibreWorklist(s).total).toBe(0);
+    feedEtag = saved;
+  });
+
   it("puts each record where it stands", async () => {
     await syncCandidates(s);
     const states = Object.fromEntries(calibreWorklist(s, { limit: 100 }).records.map((r) => [r.calibre_uuid, r.state]));
@@ -128,6 +145,10 @@ describe("a batch", () => {
     const returned = await fileCalibrePapers(s, { calibre: ["u-book"], return_as_book: true, reason: "a monograph" });
     expect(returned.records[0].action).toBe("returned");
     expect(JSON.parse(filedFeed(s).body).returned).toEqual([{ calibre_uuid: "u-book", reason: "a monograph", decided_at: expect.any(String) }]);
+    // Passed again without return_as_book: filed after all, with one answer for it.
+    const again = await fileCalibrePapers(s, { calibre: ["u-book"] });
+    expect(again.records.map((r) => r.action)).toEqual(["confirm"]);
+    expect(JSON.parse(filedFeed(s).body).returned).toEqual([]);
   });
 });
 
