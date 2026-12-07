@@ -72,6 +72,8 @@ describe("verify", () => {
     const across = verify({ item: "doe2021work", text: "the meaning of work with it. Te second page" });
     expect(across.body).toMatchObject({ match: true, file_page: 1, end_file_page: 2, locator: "p. 101–102" });
     expect(verify({ item: "doe2021work", text: "PEOPLE  move between\nOccupations" }).body).toMatchObject({ match: true, exact: false });
+    // Only short words, and no page hint.
+    expect(verify({ item: "doe2021work", text: "it was" }).body).toMatchObject({ match: true, file_page: 2 });
   });
 
   it("puts back letters the PDF lost to ligatures", () => {

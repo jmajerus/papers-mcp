@@ -76,7 +76,10 @@ function pagesOf(db: DB, attachment: string, from: number, to: number): MatchPag
 
 /** Words of a quote worth looking up: the longest, those without ligature runs first (they are indexed as written). */
 function lookupWords(text: string, max: number): string[] {
-  return [...new Set(normalizeQuote(text).split(/[^\p{L}\p{N}']+/u).filter((w) => w.length > 3))]
+  const all = [...new Set(normalizeQuote(text).split(/[^\p{L}\p{N}']+/u).filter(Boolean))];
+  // Short words only ("the end", "AI"): look those up, rather than not looking at all.
+  const long = all.filter((w) => w.length > 3);
+  return (long.length ? long : all)
     .sort((a, b) => Number(HAS_LIGATURE.test(a)) - Number(HAS_LIGATURE.test(b)) || b.length - a.length).slice(0, max);
 }
 
