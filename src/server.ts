@@ -16,6 +16,7 @@ import { publicStore } from "./public/store.js";
 import { adminDashboard, adminIntake, adminPapers, adminUpload, type AdminContext } from "./web/admin.js";
 import { adminAbout } from "./web/about.js";
 import { adminChanges, adminSyncLog } from "./web/history.js";
+import { citekeyAction } from "./citekeys.js";
 import { adminCitekeys, adminCollections, adminHealth, adminJournals } from "./web/library.js";
 import { adminQuotes } from "./web/quotes.js";
 import { INTAKE_CSP_SCRIPT, calibreAction, uploadAction } from "./web/intakeForms.js";
@@ -39,6 +40,7 @@ import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
  *   POST /admin/intake/uploads/file?name=  the intake page's upload: a PDF's bytes into the upload-paper folder
  *   POST /admin/intake/(uploads|calibre)  the intake page's forms: look up, file through zotero-mcp, skip or return
+ *   POST /admin/citekeys                  the Citekeys tab: write the ticked proposed citekeys to Zotero through zotero-mcp
  *                               (src/web/intakeForms.ts); back to the page with what was done
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
@@ -167,6 +169,26 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         const back = section === "uploads" ? "/admin/upload" : "/admin/intake";
         return void res.writeHead(303, { location: `${back}?done=${remember({ [section]: message })}${section === "calibre" ? "#calibre" : ""}` }).end();
       }
+      if (url.pathname === "/admin/citekeys" && req.method === "POST") {
+        const text = { "content-type": "text/plain; charset=utf-8" };
+        // Only from the Citekeys tab itself: a page elsewhere can't make the browser write to Zotero.
+        if (!sameOrigin(req)) return void res.writeHead(403, text).end("Write citekeys from the Citekeys tab.");
+        const fields = await readForm(req);
+        if (!fields) return void res.writeHead(413, text).end("Too much in one form.");
+        let message: string;
+        let sync = false;
+        try {
+          ({ message, sync } = await citekeyAction(s, fields));
+        } catch (error) {
+          if (!(error instanceof ZoteroMcpError)) throw error;
+          message = error.message;
+        }
+        if (sync && options.refreshNow) {
+          const refreshNow = options.refreshNow;
+          void refreshMirror(s.config.zotero.apiBase).then(() => refreshNow("citekeys")).catch((error) => console.error(`Sync after citekeys: ${(error as Error).message}`));
+        }
+        return void res.writeHead(303, { location: `/admin/citekeys?done=${remember({ citekeys: message })}` }).end();
+      }
       const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes$/);
       if (save) {
         if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST a quote." }));
@@ -247,8 +269,9 @@ async function readForm(req: http.IncomingMessage): Promise<URLSearchParams | nu
  * What an intake form did, for the page it redirects to: kept here by a random token for ten minutes, so the page
  * shows only messages this server wrote.
  */
-const notices = new Map<string, { at: number; done: { uploads?: string; calibre?: string } }>();
-function remember(done: { uploads?: string; calibre?: string }, then: string | null = null): string {
+type Done = { uploads?: string; calibre?: string; citekeys?: string };
+const notices = new Map<string, { at: number; done: Done }>();
+function remember(done: Done, then: string | null = null): string {
   const cutoff = Date.now() - 600_000;
   for (const [k, v] of notices) if (v.at < cutoff) notices.delete(k);
   const earlier = then ? notices.get(then) : undefined;
@@ -261,7 +284,7 @@ function remember(done: { uploads?: string; calibre?: string }, then: string | n
   notices.set(token, { at: Date.now(), done });
   return token;
 }
-const recall = (token: string | null) => (token ? notices.get(token)?.done ?? {} : {});
+const recall = (token: string | null): Done => (token ? notices.get(token)?.done ?? {} : {});
 
 const INTAKE_CSP = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src ${INTAKE_CSP_SCRIPT}; connect-src 'self'; form-action 'self'; frame-ancestors 'none'`;
 
@@ -372,7 +395,7 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   if (path === "/admin/upload") return { html: adminUpload(s, c, recall(url.searchParams.get("done"))), csp: INTAKE_CSP };
   if (path === "/admin/journals") return { html: adminJournals(s, c, url.searchParams) };
   if (path === "/admin/collections") return { html: adminCollections(s, c) };
-  if (path === "/admin/citekeys") return { html: adminCitekeys(s, c) };
+  if (path === "/admin/citekeys") return { html: adminCitekeys(s, c, recall(url.searchParams.get("done")).citekeys ?? null) };
   if (path === "/admin/health") return { html: adminHealth(s, c) };
   if (path === "/admin/quotes") return { html: adminQuotes(s, c, url.searchParams) };
   if (path === "/admin/changes") return { html: adminChanges(s, c, url.searchParams) };

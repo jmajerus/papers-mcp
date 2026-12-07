@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type DB, PAPER_TYPES, getMeta, now, setMeta } from "./db.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError, files } from "./papers.js";
+import { citekeyFor, citekeyForItem } from "./citekeys.js";
 import { ADDED_KEY, type Call as ZoteroCall, filingOf, preparedCalls, sendState } from "./zoteroMcp.js";
 
 /**
@@ -251,10 +252,11 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
       continue;
     }
     if (now_.item && !args.doi) {
-      const call = attachCall(s, c, now_.item.key);
-      record(s, c, { status: "prepared", item_key: now_.item.key, doi: normalizeDoi(now_.item.doi), detail: [call] }, by);
-      batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls: [call] });
-      results.push({ ...base, action: "attach", paper: now_.item.key, citekey: now_.item.citekey, zotero_title: now_.item.title });
+      const cite = citekeyForItem(s, now_.item);
+      const attach = [attachCall(s, c, now_.item.key), ...(cite ? [cite.call] : [])];
+      record(s, c, { status: "prepared", item_key: now_.item.key, doi: normalizeDoi(now_.item.doi), detail: attach }, by);
+      batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls: attach });
+      results.push({ ...base, action: "attach", paper: now_.item.key, citekey: now_.item.citekey ?? cite?.key ?? null, zotero_title: now_.item.title });
       continue;
     }
     // A new item: by the confirmed DOI, else by its own identifier, checked against its title.
@@ -293,14 +295,16 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
     }
     const source = metadata.doi ? { source: metadata.doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
     const calls = addCalls(s, c, source, collection);
+    const cite = citekeyFor(s, metadata);
+    if (cite) calls.push(cite.call);
     record(s, c, { status: "prepared", title: metadata.title, doi: metadata.doi, detail: calls }, by);
     batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls });
-    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi: metadata.doi });
+    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi: metadata.doi, ...(cite ? { citekey: cite.key } : {}) });
   }
   return {
     collection, records: results, batch: batches,
     then: batches.length
-      ? `Show the owner the batch; once approved, make each record's calls in order with zotero-mcp (the portal names them zotero_zotero_add_item, zotero_zotero_attach_file, zotero_zotero_batch_update). For a new item, put the key zotero_add_item returned in place of "${ADDED_KEY}". Or the owner presses "File in Zotero" on the intake page, which makes them. zotero-mcp downloads each PDF from corpus-mcp. papers-mcp marks a record filed once its PDF is indexed (the refresh tool does it at once), and corpus-mcp then retires the Calibre copy.`
+      ? `Show the owner the batch; once approved, make each record's calls in order with zotero-mcp (the portal names them zotero_zotero_add_item, zotero_zotero_attach_file, zotero_zotero_batch_update, zotero_zotero_update_item). For a new item, put the key zotero_add_item returned in place of "${ADDED_KEY}"; if zotero_add_item says the item was already in the library, skip the calls marked when: "added" (they set the citekey papers-mcp minted, and an existing item keeps its own). Or the owner presses "File in Zotero" on the intake page, which makes them. zotero-mcp downloads each PDF from corpus-mcp. papers-mcp marks a record filed once its PDF is indexed (the refresh tool does it at once), and corpus-mcp then retires the Calibre copy.`
       : "Nothing to file in this batch.",
   };
 }

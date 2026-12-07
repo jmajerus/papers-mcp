@@ -1,4 +1,6 @@
+import type { Call as ZoteroCall } from "./zoteroMcp.js";
 import { calibreSection, uploadSummary } from "./web/intakeForms.js";
+import { citekeyFor, citekeyForItem } from "./citekeys.js";
 import { PAPER_TYPES, now } from "./db.js";
 import {
   type Identifier, type Metadata, type OpenAccess, LookupError, lookupArxiv, lookupDoi, lookupPmid, normalizeDoi, openAccessForDoi,
@@ -16,7 +18,7 @@ import { type ItemRow, type Stores, ToolError, describe, files, resolvePaper } f
 /** How long an open-access check stays good before the worklist asks again. */
 const OA_TTL_DAYS = 30;
 
-type Call = { tool: "zotero_add_item" | "zotero_attach_file"; arguments: Record<string, unknown> };
+type Call = ZoteroCall;
 
 interface Identified {
   identifier: Identifier;
@@ -178,6 +180,13 @@ export async function identifyPaper(s: Stores, input: string, by?: string) {
 
 /** The call that attaches a free PDF to a paper already in Zotero, or why there is none. */
 function attachPlan(s: Stores, item: ItemRow): { action: string; calls: Call[]; note?: string } {
+  const plan = attachOnly(s, item);
+  // An item without a citekey (added through the Web API, which Better BibTeX never saw) gets one with its PDF.
+  const cite = plan.calls.length ? citekeyForItem(s, item) : null;
+  return cite ? { ...plan, calls: [...plan.calls, cite.call] } : plan;
+}
+
+function attachOnly(s: Stores, item: ItemRow): { action: string; calls: Call[]; note?: string } {
   if (pdfsOf(s, item).length) return { action: "none", calls: [], note: "It already has a PDF." };
   const doi = normalizeDoi(item.doi);
   if (!doi) return { action: "needs_pdf", calls: [], note: "It has no DOI to find a free copy by: a person supplies the PDF with zotero_attach_file(item_key, file_path or url)." };
@@ -260,18 +269,20 @@ export async function filePaper(s: Stores, args: FileArgs, by?: string) {
       arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "auto" },
     };
     calls.push(call);
+    const cite = citekeyFor(s, metadata);
     const arxivPdf = identifier.kind === "arxiv" && found.journal_doi ? `https://arxiv.org/pdf/${identifier.arxiv}` : null;
-    record(s, identOf(identifier), { input, status: "prepared", title: metadata.title, doi, detail: [call] }, by);
+    record(s, identOf(identifier), { input, status: "prepared", title: metadata.title, doi, detail: cite ? [call, cite.call] : [call] }, by);
     results.push({
       input, title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, action: "add",
       pdf: open_access?.available ? `free copy (${open_access.source}${open_access.version ? `, ${open_access.version}` : ""})` : "none known: filed without a PDF unless zotero-mcp finds one",
+      ...(cite ? { citekey: cite.key, citekey_call: `Unless zotero_add_item says the item was already in the library, give it this citekey: zotero_update_item(item_key=<the new item>, fields={"citation_key": "${cite.key}"}).` } : {}),
       ...(arxivPdf ? { follow_up: `If the new item has no PDF, attach the preprint: zotero_attach_file(item_key=<the new item>, url="${arxivPdf}").` } : {}),
     });
   }
   return {
     collection, calls, papers: results,
     then: calls.length
-      ? `Make each call with zotero-mcp (the portal names it zotero_zotero_add_item / zotero_zotero_attach_file) once the owner approves. papers-mcp indexes the new PDFs at its next refresh${s.config.refreshSeconds > 0 ? ` (every ${Math.round(s.config.refreshSeconds / 60)} minutes)` : ""}, or at once with the refresh tool.`
+      ? `Make each call with zotero-mcp (the portal names it zotero_zotero_add_item / zotero_zotero_attach_file / zotero_zotero_update_item) once the owner approves; after each zotero_add_item, make that paper's citekey_call with the key it returned. papers-mcp indexes the new PDFs at its next refresh${s.config.refreshSeconds > 0 ? ` (every ${Math.round(s.config.refreshSeconds / 60)} minutes)` : ""}, or at once with the refresh tool.`
       : "Nothing to file.",
   };
 }

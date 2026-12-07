@@ -17,7 +17,11 @@ export const ADDED_KEY = "<the key zotero_add_item returned>";
 /** How long a claim lasts without a call made under it: past it, a server stopped mid-send, and the filing stalls. */
 const SENDING_LAPSE = 15 * 60_000;
 
-export interface Call { tool: string; arguments: Record<string, unknown> }
+/**
+ * A zotero-mcp call. when: "added" makes it only when zotero_add_item made a new item; when it found the paper
+ * already in the library ("Already in library"), the call is left out (a citekey, which the item has already).
+ */
+export interface Call { tool: string; arguments: Record<string, unknown>; when?: "added" }
 
 /** Something that makes one zotero-mcp tool call and returns its text, throwing when the tool reports an error. */
 export interface ZoteroCaller { call(tool: string, args: Record<string, unknown>): Promise<string>; close(): Promise<void> }
@@ -51,6 +55,29 @@ let connector: (url: string) => Promise<ZoteroCaller> = connect;
 /** Tests replace the connection to zotero-mcp. */
 export function setZoteroConnector(fn: ((url: string) => Promise<ZoteroCaller>) | null): void {
   connector = fn ?? connect;
+}
+
+/**
+ * Makes independent calls (each names its own item), one after another, through one connection; a call refused or
+ * cut off doesn't stop the rest. For writes a person asked for on the admin page, such as the Citekeys tab's.
+ */
+export async function callEach(s: Stores, calls: Call[]): Promise<{ call: Call; ok: boolean; error?: string }[]> {
+  if (!s.config.zoteroMcpUrl) throw new ZoteroMcpError("Writing to Zotero from this page is off (PAPERS_ZOTERO_MCP_URL).");
+  const zotero = await connector(s.config.zoteroMcpUrl);
+  const out: { call: Call; ok: boolean; error?: string }[] = [];
+  try {
+    for (const call of calls) {
+      try {
+        await zotero.call(call.tool, call.arguments);
+        out.push({ call, ok: true });
+      } catch (error) {
+        out.push({ call, ok: false, error: (error as Error).message.slice(0, 300) });
+      }
+    }
+  } finally {
+    await zotero.close().catch(() => {});
+  }
+  return out;
 }
 
 /** The new item's key in zotero_add_item's report: its "Item key: `KEY`" line. */
@@ -88,11 +115,13 @@ export function filingOf(row: { status: string; title: string | null; doi: strin
   const pending = row.status === "sent" ? null : preparedCalls(row.detail);
   const adds = pending ? pending.calls.some((c) => c.tool === "zotero_add_item") : false;
   const send = sendState(row);
+  const cite = pending?.calls.find((c) => c.tool === "zotero_update_item")?.arguments.fields as { citation_key?: unknown } | undefined;
   return {
     record_title: row.title, doi: row.doi, paper: row.item_key,
     does: row.status === "sent" ? "sent" : send ?? (adds ? "add" : "attach"),
     ...(send === "stalled" ? { next: pending?.calls[0]?.tool ?? null } : {}),
     ...(pending?.error ? { error: pending.error } : {}),
+    ...(typeof cite?.citation_key === "string" ? { citekey: cite.citation_key } : {}),
   };
 }
 
@@ -150,11 +179,13 @@ export async function sendPrepared(s: Stores, idents: string[], by?: string, opt
             if (error instanceof ToolRefused) throw error;
             throw new CutOff(`${call.tool} was cut off (${(error as Error).message}); it may have been made.`);
           }
+          let rest = calls.slice(1);
           if (call.tool === "zotero_add_item") {
             key = addedKey(text);
             if (!key) throw new CutOff(`zotero_add_item made or found an item but didn't say which: ${text.slice(0, 300)}`);
+            if (/Already in library/i.test(text)) rest = rest.filter((c) => c.when !== "added");
           }
-          calls = calls.slice(1).map((c) => (key ? fill(c, key) : c));
+          calls = rest.map((c) => (key ? fill(c, key) : c));
           started = true;
           save.run("sending", key, JSON.stringify({ calls, started }), by ?? null, now(), ident);
         }

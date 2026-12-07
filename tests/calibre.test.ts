@@ -126,7 +126,8 @@ describe("a batch", () => {
     const action = Object.fromEntries(out.records.map((r) => [r.calibre_uuid, r.action]));
     expect(action).toEqual({ "u-new": "add", "u-zot": "attach", "u-wrong": "confirm", "u-late": "confirm", "u-have": "filed" });
     const add = out.batch.find((b) => b.calibre_uuid === "u-new")!.calls;
-    expect(add.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update"]);
+    expect(add.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update", "zotero_update_item"]);
+    expect(add[3]).toMatchObject({ when: "added", arguments: { item_key: "<the key zotero_add_item returned>", fields: { citation_key: "doe2021new" } } });
     expect(add[0].arguments).toMatchObject({ source: "10.1000/new.1", source_type: "doi", attach_mode: "none", if_exists: "file", collections: ["Papers MCP/Staging"] });
     expect(add[1].arguments).toEqual({ item_key: "<the key zotero_add_item returned>", url: `${CORPUS}/api/papers/candidates/u-new/file` });
     expect(add[2].arguments).toEqual({ item_keys: ["<the key zotero_add_item returned>"], set_keys: { "Calibre UUID": "u-new" } });
@@ -153,7 +154,8 @@ describe("a batch", () => {
     }));
     const out = await calibreAction(s, new URLSearchParams([["do", "file"], ["record", "u-new"]]));
     expect(out.message).toContain("Sent 1 filing");
-    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update"]);
+    expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update", "zotero_update_item"]);
+    expect(calls[3].args).toMatchObject({ item_key: "NEWKEY02", fields: { citation_key: expect.any(String) } });
     expect(calls[2].args).toEqual({ item_keys: ["NEWKEY02"], set_keys: { "Calibre UUID": "u-new" } });
     expect(calibreWorklist(s, { state: "sent" }).records.map((r) => r.calibre_uuid)).toEqual(["u-new"]);
     // Sent is final until the refresh shows it filed: nothing is prepared again.

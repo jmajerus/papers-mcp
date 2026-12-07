@@ -169,4 +169,16 @@ describe("every tab", () => {
     expect(about).toContain("PAPERS_ZOTERO_MCP_URL");
     expect(about).toContain("Passwords and keys are never shown");
   });
+
+  it("writes citekeys only from its own page, and says why it can't", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const body = new URLSearchParams([["item", "A4"], ["key:A4", "notes2020"]]);
+    expect((await fetch(`${base}/admin/citekeys`, { method: "POST", body, headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    const res = await fetch(`${base}/admin/citekeys`, { method: "POST", body, headers: { "sec-fetch-site": "same-origin" }, redirect: "manual" });
+    expect(res.status).toBe(303);
+    const page = await (await fetch(new URL(res.headers.get("location")!, base))).text();
+    expect(page).toContain("Writing to Zotero from this page is off");
+  });
 });

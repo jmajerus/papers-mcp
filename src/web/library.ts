@@ -1,3 +1,4 @@
+import { keylessPapers } from "../citekeys.js";
 import type { Stores } from "../papers.js";
 import { type AdminContext, JOURNAL, badge, page } from "./admin.js";
 import { esc, num } from "./layout.js";
@@ -87,19 +88,23 @@ ${rows.length ? `<div class="scroll"><table><thead><tr><th>Collection</th><th cl
   return page(c, "Collections", "/admin/collections", body);
 }
 
-export function adminCitekeys(s: Stores, c: AdminContext): string {
-  const missing = s.db.prepare(`SELECT i.key, i.title, i.year, i.venue FROM items i WHERE i.trashed = 0 AND (i.citekey IS NULL OR trim(i.citekey) = '')
-    ORDER BY i.title COLLATE NOCASE`).all() as { key: string; title: string; year: number | null; venue: string | null }[];
+export function adminCitekeys(s: Stores, c: AdminContext, done: string | null = null): string {
+  const missing = keylessPapers(s);
   const shared = s.db.prepare(`SELECT i.citekey, i.key, i.title, i.year FROM items i WHERE i.trashed = 0 AND i.citekey IN
     (SELECT citekey FROM items WHERE trashed = 0 AND citekey IS NOT NULL AND trim(citekey) != '' GROUP BY citekey HAVING COUNT(*) > 1)
     ORDER BY i.citekey, i.year`).all() as { citekey: string; key: string; title: string; year: number | null }[];
-  const body = `<h1>Citekeys</h1><p class="sub">Citekeys come from Zotero (Better BibTeX). Fix them there; papers-mcp shows them as the next sync finds them.</p>
+  const writes = Boolean(s.config.zoteroMcpUrl);
+  const body = `<h1>Citekeys</h1><p class="sub">Citekeys come from Zotero (Better BibTeX). A paper added through the Web API (zotero-mcp, the intake page) gets none from Better BibTeX until a desktop Zotero assigns one, so papers-mcp proposes one by the rule corpus-mcp uses for books (author, year, first word of the title) and, when you press the button, writes it to Zotero's citation-key field, which Better BibTeX keeps. Fix other keys in Zotero; papers-mcp shows them as the next sync finds them.</p>${done ? `<p class="notice">${esc(done)}</p>` : ""}
 <h2>Used by more than one paper <span class="count">${num(new Set(shared.map((r) => r.citekey.toLowerCase())).size)}</span></h2>
 ${shared.length ? `<table><thead><tr><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th></tr></thead><tbody>${shared.map((r) =>
     `<tr><td><code>${esc(r.citekey)}</code></td><td>${paperLink(r.key, r.key)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
 <h2>Without a citekey <span class="count">${num(missing.length)}</span></h2>
-${missing.length ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
-    `<tr><td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}`;
+${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" : '<p class="note">Writing from this page is off (PAPERS_ZOTERO_MCP_URL).</p>'}
+<table><thead><tr><th>Write</th><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
+    `<tr><td>${r.proposed ? `<input type="checkbox" name="item" value="${esc(r.key)}" checked aria-label="Write this key">` : ""}</td>
+<td>${r.proposed ? `<input type="text" name="key:${esc(r.key)}" value="${esc(r.proposed)}" size="24" aria-label="Citekey" spellcheck="false">` : '<span class="note">nothing to build one from</span>'}</td>
+<td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
+${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first if you like. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}`;
   return page(c, "Citekeys", "/admin/citekeys", body);
 }
 

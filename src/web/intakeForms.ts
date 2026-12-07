@@ -15,7 +15,7 @@ import { esc, num, scriptHash } from "./layout.js";
  */
 
 type Candidate = { doi: string | null; title: string; year: string | number | null; authors?: string[]; venue?: string | null };
-type Filing = { record_title: string | null; doi: string | null; paper: string | null; does: string; next?: string | null; error?: string };
+type Filing = { record_title: string | null; doi: string | null; paper: string | null; does: string; next?: string | null; error?: string; citekey?: string };
 
 const ago = (iso: string | null) => {
   if (!iso) return "never";
@@ -40,7 +40,8 @@ function filingCell(f: Filing): string {
   if (f.does === "sent") return `Sent to Zotero${f.paper ? ` as <code>${esc(f.paper)}</code>` : ""}. It shows as filed once the sync indexes its PDF.`;
   const what = f.does === "add" ? `Adds <strong>${esc(f.record_title)}</strong> ${doiLink(f.doi)} to Zotero with this PDF`
     : `Attaches this PDF to <code>${esc(f.paper)}</code> <strong>${esc(f.record_title)}</strong> ${doiLink(f.doi)}`;
-  return `${what}${f.error ? `<div class="bad-text">Last try stopped: ${esc(f.error)}</div>` : ""}`;
+  const key = f.citekey ? `<div class="note">${f.does === "add" ? "Its citekey will be" : "Sets its citekey to"} <code>${esc(f.citekey)}</code>${f.does === "add" ? " (an item already in Zotero keeps its own)" : ""}.</div>` : "";
+  return `${what}${key}${f.error ? `<div class="bad-text">Last try stopped: ${esc(f.error)}</div>` : ""}`;
 }
 
 const groupTable = (group: string, label: string, rows: string[], head: string[], open = true) => rows.length
