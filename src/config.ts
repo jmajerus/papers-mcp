@@ -14,6 +14,8 @@ import { dirname, join } from "node:path";
  *   PAPERS_WEBDAV_USERNAME    papers (the read-only login)
  *   PAPERS_WEBDAV_PASSWORD
  *   PAPERS_HOLDINGS_URL       holdings-mcp, for CSL JSON (http://holdings-mcp.localdomain:8000)
+ *   PAPERS_UPLOAD_DIR         the upload-paper folder, read-only (/mnt/upload-paper; off)
+ *   PAPERS_SELF_URL           this server on the LAN, for zotero-mcp to download uploads from (http://papers-mcp.localdomain:8000)
  *   PAPERS_CORPUS_URL         corpus-mcp, for the Calibre migration's candidates (http://corpus-mcp.localdomain:8000; off)
  *   PAPERS_QUOTE_MCP_URL      quote-mcp, for the Reader's quotes (http://quote-mcp.localdomain:8000; off turns them off)
  *   PAPERS_STAGING_COLLECTION where filed papers go in Zotero (Papers MCP/Staging)
@@ -55,6 +57,10 @@ export interface Config {
   zotero: { apiBase: string; library: string; apiKey?: string };
   webdav: { url: string; username: string; password: string } | null;
   holdingsUrl: string | null;
+  /** The upload-paper folder, mounted read-only; null when off. */
+  uploadDir: string | null;
+  /** This server's own LAN address, which zotero-mcp downloads uploaded PDFs from. */
+  selfUrl: string;
   /** corpus-mcp on the LAN, which lists the Calibre records that look like papers; null when off. */
   corpusUrl: string | null;
   /** quote-mcp on the LAN, where the Reader's quotes are kept; null when off. */
@@ -76,6 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const holdings = value(env, "PAPERS_HOLDINGS_URL") ?? "http://holdings-mcp.localdomain:8000";
   const quoteMcp = value(env, "PAPERS_QUOTE_MCP_URL") ?? "http://quote-mcp.localdomain:8000";
   const corpus = value(env, "PAPERS_CORPUS_URL") ?? "http://corpus-mcp.localdomain:8000";
+  const uploads = value(env, "PAPERS_UPLOAD_DIR") ?? "/mnt/upload-paper";
   return {
     dbPath: value(env, "PAPERS_DB") ?? "data/papers.db",
     dataDbPath: value(env, "PAPERS_DATA_DB") ?? "data/data.db",
@@ -89,6 +96,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     holdingsUrl: holdings.toLowerCase() === "off" ? null : holdings.replace(/\/$/, ""),
     quoteMcpUrl: quoteMcp.toLowerCase() === "off" ? null : quoteMcp.replace(/\/+$/, ""),
     corpusUrl: corpus.toLowerCase() === "off" ? null : corpus.replace(/\/+$/, ""),
+    uploadDir: uploads.toLowerCase() === "off" ? null : uploads,
+    selfUrl: (value(env, "PAPERS_SELF_URL") ?? "http://papers-mcp.localdomain:8000").replace(/\/+$/, ""),
     stagingCollection: value(env, "PAPERS_STAGING_COLLECTION") ?? "Papers MCP/Staging",
     contactEmail: value(env, "PAPERS_CONTACT_EMAIL"),
     host: value(env, "PAPERS_HOST") ?? "0.0.0.0",

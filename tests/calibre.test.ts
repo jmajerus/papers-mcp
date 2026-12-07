@@ -136,6 +136,10 @@ describe("a batch", () => {
     expect(calibreWorklist(s, { state: "confirm" }).records.map((r) => r.calibre_uuid).sort()).toEqual(["u-late", "u-wrong"]);
     // Calibre rows stay off the identifier worklist's lookups.
     expect((await intakeWorklist(s, {}, false)).lookups.items).toEqual([]);
+    // Filed again before the calls are made: the same calls, not a second add.
+    const again = await fileCalibrePapers(s, { calibre: ["u-new", "u-zot"] });
+    expect(again.records.map((r) => r.action)).toEqual(["prepared", "prepared"]);
+    expect(again.batch).toEqual(out.batch.filter((b) => b.calibre_uuid === "u-new" || b.calibre_uuid === "u-zot"));
   });
 
   it("files a confirmed DOI for one record, and keeps returned records as books", async () => {

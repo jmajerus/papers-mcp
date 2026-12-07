@@ -222,6 +222,12 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
       results.push({ ...base, action: "filed", paper: now_.item!.key, note: "Already in Zotero with a PDF: nothing to file. corpus-mcp retires the Calibre copy once it's indexed here." });
       continue;
     }
+    // Prepared already: the same calls again, not a second set, so a retry can't add the paper twice. doi redoes it.
+    if (now_.state === "prepared" && !args.doi) {
+      batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls: now_.row?.detail ? (JSON.parse(now_.row.detail) as Call[]) : [] });
+      results.push({ ...base, action: "prepared", ...(now_.row?.item_key ? { paper: now_.row.item_key } : {}), note: "Prepared earlier: these are the same calls. Once they're made, the next refresh shows it as filed." });
+      continue;
+    }
     // Returned earlier and passed again without return_as_book: the owner wants it filed after all.
     if (now_.state === "returned") record(s, c, { status: "match" }, by);
     if (now_.state === "in_zotero_not_paper" && !args.doi) {

@@ -5,6 +5,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { filedFeed } from "./calibre.js";
+import { uploadFile } from "./uploads.js";
 import { anchorChanges, deleteAnchor, itemsFeed, storeAnchor, verifyPassage, type ApiAnswer } from "./anchors.js";
 import { AccessError, type RequestAccessConfig, authorizeRequest, requestAccessConfig } from "./http-access.js";
 import { VERSION, createServer } from "./mcp.js";
@@ -25,6 +26,7 @@ import { type Stores, papersFeed, papersStatus } from "./papers.js";
  *   POST /api/refresh           LAN only: sync and index now (after filing a paper through zotero-mcp)
  *   POST /api/verify, POST /api/anchors, DELETE /api/anchors/<quote_id>, GET /api/anchors/changes?since=N,
  *   GET /api/papers/items       LAN only: quote-mcp's checks and anchors, and its list of papers with text (src/anchors.ts)
+ *   GET /api/uploads/<sha256>.pdf  LAN only: a PDF in the upload-paper folder, for zotero-mcp to attach (src/uploads.ts)
  *   GET /api/papers/filed       LAN only: corpus-mcp's list of Calibre records filed and indexed here, or returned (src/calibre.ts)
  *   GET /admin[/papers|/intake] the admin pages (read only); / and /intake redirect there
  *   POST /admin/refresh         the dashboard's "Sync with Zotero now": holdings-mcp's mirror, then a refresh here
@@ -76,6 +78,14 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
           const feed = url.pathname === "/api/papers/items" ? itemsFeed(s) : filedFeed(s);
           if (req.headers["if-none-match"] === feed.etag) return void res.writeHead(304, { etag: feed.etag }).end();
           return void res.writeHead(200, { "content-type": "application/json", etag: feed.etag }).end(req.method === "HEAD" ? undefined : feed.body);
+        }
+        const upload = url.pathname.match(/^\/api\/uploads\/([0-9a-f]{64})\.pdf$/);
+        if (upload) {
+          if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
+          const bytes = uploadFile(s, upload[1]);
+          if (!bytes) return void res.writeHead(404, json).end(JSON.stringify({ error: "No such file in the upload-paper folder." }));
+          return void res.writeHead(200, { "content-type": "application/pdf", "content-length": String(bytes.length), "cache-control": "no-store" })
+            .end(req.method === "HEAD" ? undefined : bytes);
         }
         const answer = await quoteApi(s, req, url);
         if (answer) {
