@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { type DB, PAPER_TYPES, getMeta, now, setMeta } from "./db.js";
+import { type DB, getMeta, now, setMeta } from "./db.js";
 import { sha256 } from "./indexer.js";
+import { libraryMatch } from "./intake.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError } from "./papers.js";
 import { extractPdf } from "./pdf.js";
@@ -27,7 +28,8 @@ type Call = { tool: "zotero_add_item" | "zotero_attach_file"; arguments: Record<
 
 const ident = (sha: string) => `upload:${sha}`;
 const DOI = /\b(10\.\d{4,9}\/[^\s"'<>(){}[\]]+)/gi;
-const ARXIV = /\barXiv:\s*(\d{4}\.\d{4,5})(?:v\d+)?/gi;
+/** arXiv ids as printed: new style (2101.00001) and old (hep-th/9901001, math.AG/0101001). */
+const ARXIV = /\barXiv:\s*(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?/gi;
 
 /** DOIs and arXiv ids printed on these pages, with the 1-based page each was first found on. */
 export function identifiersIn(pages: { page: number; text: string }[]) {
@@ -72,7 +74,11 @@ const MAX_BYTES = 200 * 1024 * 1024;
 /** Scans the folder: new or changed PDFs are read, gone ones dropped. Returns how many were read, or why it couldn't scan. */
 export async function scanUploads(s: Stores, log: (text: string) => void = () => {}): Promise<{ scanned: number; error?: string }> {
   const root = s.config.uploadDir;
-  if (!root) return { scanned: 0 };
+  if (!root) {
+    // Turned off: what an earlier scan listed goes, since none of it can be served now.
+    s.db.prepare("DELETE FROM upload_files").run();
+    return { scanned: 0 };
+  }
   if (!existsSync(root)) return { scanned: 0, error: `${root} isn't mounted` };
   let paths: string[];
   try {
@@ -157,11 +163,6 @@ function holder(db: DB, sha: string): ItemRow | undefined {
     JOIN items i ON i.key = a.parent_key WHERE f.sha256 = ? AND f.status = 'indexed' AND a.trashed = 0 AND i.trashed = 0 LIMIT 1`).get(sha) as ItemRow | undefined;
 }
 
-function byDoi(db: DB, doi: string): ItemRow | undefined {
-  const want = doi.toLowerCase();
-  return (db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE trashed = 0 AND doi IS NOT NULL`).all() as ItemRow[]).find((r) => normalizeDoi(r.doi)?.toLowerCase() === want);
-}
-
 const hasPdf = (db: DB, key: string) => Boolean(db.prepare(`SELECT 1 FROM attachments WHERE parent_key = ? AND trashed = 0 AND content_type = 'application/pdf'
   AND link_mode IN ('imported_file', 'imported_url') LIMIT 1`).get(key));
 
@@ -183,7 +184,8 @@ export function uploadState(s: Stores, u: UploadRow): { state: UploadState; item
   if (row?.status === "prepared") return { state: "prepared" };
   if (row?.status === "confirm" || row?.status === "not_found") return { state: "confirm" };
   const id = uploadIdentifier(u);
-  const item = id?.kind === "doi" ? byDoi(s.db, id.doi) : undefined;
+  // A guide only: filing looks the identifier up and checks the title before attaching anything.
+  const item = id ? libraryMatch(s, id.kind === "doi" ? { doi: id.doi } : { arxiv: id.arxiv }) ?? undefined : undefined;
   if (item) return { state: hasPdf(s.db, item.key) ? "in_zotero" : "attach", item };
   return { state: id ? "add" : "match" };
 }
@@ -244,22 +246,18 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     const st = uploadState(s, u);
     if (st.state === "unreadable") { results.push({ ...base, action: "unreadable", note: u.error }); continue; }
     if (st.state === "filed") { results.push({ ...base, action: "filed", paper: st.item!.key, note: "This very file is already a Zotero PDF, indexed here." }); continue; }
-    if (st.state === "in_zotero" && !args.doi) {
-      results.push({ ...base, action: "in_zotero", paper: st.item!.key, citekey: st.item!.citekey, note: "Zotero has this paper with a PDF already. skip takes the file off the list." });
-      continue;
-    }
-    if (st.state === "attach" && !args.doi) {
-      const call: Call = { tool: "zotero_attach_file", arguments: { item_key: st.item!.key, url: uploadUrl(s, u.sha256) } };
-      record(s, u, { status: "prepared", item_key: st.item!.key, doi: normalizeDoi(st.item!.doi), detail: [call] }, by);
-      batch.push({ path: u.path, calls: [call] });
-      results.push({ ...base, action: "attach", paper: st.item!.key, citekey: st.item!.citekey, zotero_title: st.item!.title });
-      continue;
-    }
+    // Every file is looked up and its title checked, even one whose identifier Zotero has: a mis-read DOI
+    // mustn't attach the file to the wrong paper.
     const id = args.doi ? { kind: "doi" as const, doi: normalizeDoi(args.doi) ?? args.doi } : uploadIdentifier(u);
     let metadata: Metadata | null = null;
+    let journalDoi: string | null = null;
     try {
       if (id?.kind === "doi") metadata = await lookupDoi(id.doi, config);
-      else if (id?.kind === "arxiv") metadata = (await lookupArxiv(id.arxiv, config))?.metadata ?? null;
+      else if (id?.kind === "arxiv") {
+        const found = await lookupArxiv(id.arxiv, config);
+        metadata = found?.metadata ?? null;
+        journalDoi = found?.journal_doi ?? null;
+      }
     } catch (error) {
       if (!(error instanceof LookupError)) throw error;
       results.push({ ...base, action: "error", note: `The lookup failed (${error.message}); try again later.` });
@@ -280,27 +278,26 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
       });
       continue;
     }
-    if (!(PAPER_TYPES as readonly string[]).includes(metadata.item_type)) {
-      results.push({ ...base, action: "not_a_paper", note: `${metadata.source} has it as a ${metadata.item_type}. Books go in upload-book; skip takes it off this list.` });
-      continue;
-    }
-    const existing = metadata.doi ? byDoi(s.db, metadata.doi) : undefined;
+    // The owner put it in upload-paper, so a lookup that calls it a book doesn't overrule that; the title check
+    // above is the safeguard. A preprint published since is filed as the published version, as file_paper does.
+    const doi = journalDoi ?? metadata.doi;
+    const existing = libraryMatch(s, { doi, arxiv: id?.kind === "arxiv" ? id.arxiv : metadata.arxiv }) ?? undefined;
     if (existing) {
       if (hasPdf(s.db, existing.key)) { results.push({ ...base, action: "in_zotero", paper: existing.key, citekey: existing.citekey }); continue; }
       const call: Call = { tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } };
-      record(s, u, { status: "prepared", item_key: existing.key, doi: metadata.doi, detail: [call] }, by);
+      record(s, u, { status: "prepared", item_key: existing.key, doi, detail: [call] }, by);
       batch.push({ path: u.path, calls: [call] });
       results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey, zotero_title: existing.title });
       continue;
     }
-    const source = metadata.doi ? { source: metadata.doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
+    const source = doi ? { source: doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
     const calls: Call[] = [
       { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
       { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256) } },
     ];
-    record(s, u, { status: "prepared", doi: metadata.doi, detail: calls }, by);
+    record(s, u, { status: "prepared", doi, detail: calls }, by);
     batch.push({ path: u.path, calls });
-    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi: metadata.doi });
+    results.push({ ...base, action: "add", zotero_title: metadata.title, authors: metadata.authors.slice(0, 3), year: metadata.year, venue: metadata.venue, doi });
   }
   return {
     collection, files: results, batch,

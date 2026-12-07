@@ -49,7 +49,7 @@ function record(s: Stores, ident: string, row: { input: string; status: string; 
 const ITEM_COLUMNS = "key, item_type, title, creators, year, venue, doi, citekey, pages, trashed";
 
 /** The paper in Zotero with this DOI, arXiv id, or PMID, if papers-mcp knows it (paper item types only). */
-function libraryMatch(s: Stores, m: { doi?: string | null; arxiv?: string | null; pmid?: string | null }): ItemRow | null {
+export function libraryMatch(s: Stores, m: { doi?: string | null; arxiv?: string | null; pmid?: string | null }): ItemRow | null {
   if (m.doi) {
     const want = m.doi.toLowerCase();
     const rows = s.db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE trashed = 0 AND doi IS NOT NULL`).all() as ItemRow[];

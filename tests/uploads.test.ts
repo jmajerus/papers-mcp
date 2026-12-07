@@ -24,7 +24,11 @@ const crossref: Record<string, unknown> = {
   "10.1000/work.7": { DOI: "10.1000/work.7", title: ["Occupational Mobility and Meaning"], author: [{ family: "Doe", given: "Ann" }], issued: { "date-parts": [[2021]] }, type: "journal-article" },
   "10.1000/have.1": { DOI: "10.1000/have.1", title: ["Already Here Without a File"], issued: { "date-parts": [[2019]] }, type: "journal-article" },
   "10.1000/elsewhere": { DOI: "10.1000/elsewhere", title: ["A Different Study Altogether"], issued: { "date-parts": [[2018]] }, type: "journal-article" },
+  "10.1000/misread.2": { DOI: "10.1000/misread.2", title: ["Some Other Paper Entirely"], issued: { "date-parts": [[2017]] }, type: "journal-article" },
+  "10.1000/monograph": { DOI: "10.1000/monograph", title: ["Labour Mobility Explained"], issued: { "date-parts": [[2016]] }, type: "book" },
 };
+const ARXIV_FEED = `<feed><entry><id>http://arxiv.org/abs/hep-th/9901001v1</id><published>1999-01-01T00:00:00Z</published>
+  <title>Strings Without End</title><author><name>Ann Doe</name></author></entry></feed>`;
 
 /** A PDF in the folder, dated two minutes ago so the scan takes it as settled. */
 function put(name: string, pages: string[][], options: { head?: string } = {}): string {
@@ -45,6 +49,7 @@ beforeEach(() => {
   };
   vi.stubGlobal("fetch", async (input: URL | string) => {
     const url = new URL(String(input));
+    if (url.host === "export.arxiv.org") return new Response(url.searchParams.get("id_list") === "hep-th/9901001" ? ARXIV_FEED : "<feed></feed>");
     if (url.host === "api.crossref.org") {
       if (url.pathname === "/works") return new Response(JSON.stringify({ message: { items: [{ DOI: "10.5/cand", title: ["A Candidate"], type: "journal-article", score: 40 }] } }));
       const w = crossref[decodeURIComponent(url.pathname.replace("/works/", ""))];
@@ -70,6 +75,8 @@ describe("reading identifiers", () => {
       { page: 1, text: "Journal of Work 12 (2021). https://doi.org/10.1000/WORK.7." },
       { page: 2, text: "Preprint: arXiv:2101.00001v2 and doi:10.1000/split-\nend here" },
     ])).toEqual({ dois: [{ doi: "10.1000/work.7", page: 1 }, { doi: "10.1000/splitend", page: 2 }], arxiv: [{ id: "2101.00001", page: 2 }] });
+    expect(identifiersIn([{ page: 1, text: "arXiv:hep-th/9901001v1 [hep-th] and arXiv:math.AG/0101001" }]).arxiv)
+      .toEqual([{ id: "hep-th/9901001", page: 1 }, { id: "math.AG/0101001", page: 1 }]);
     // A DOI that ends a line isn't run into the next line's first word.
     expect(identifiersIn([{ page: 1, text: "https://doi.org/10.1000/have.1\nThe social meaning" }]).dois).toEqual([{ doi: "10.1000/have.1", page: 1 }]);
   });
@@ -118,6 +125,30 @@ describe("the folder", () => {
     rmSync(join(dir, "none.pdf"));
     await scanUploads(s);
     expect(uploadWorklist(s).total).toBe(3);
+  });
+
+  it("matches arXiv papers in Zotero, checks the title before attaching, and lets the owner's folder decide paper or book", async () => {
+    s.db.prepare("INSERT INTO items (key, version, item_type, title, data) VALUES ('ARX00001', 1, 'preprint', 'Strings Without End', ?)")
+      .run(JSON.stringify({ url: "https://arxiv.org/abs/hep-th/9901001" }));
+    s.db.prepare("INSERT INTO items (key, version, item_type, title, doi, data) VALUES ('MIS00001', 1, 'journalArticle', 'Some Other Paper Entirely', '10.1000/misread.2', '{}')").run();
+    put("strings.pdf", [["Strings Without End", "arXiv:hep-th/9901001v1", prose(8)]]);
+    put("misread.pdf", [["The Paper Actually In This File", "doi:10.1000/misread.2", prose(9)]]);
+    put("monograph.pdf", [["Labour Mobility Explained", "doi:10.1000/monograph", prose(10)]]);
+    await scanUploads(s);
+    expect(Object.fromEntries(uploadWorklist(s).files.map((f) => [f.path, f.state]))).toEqual({ "misread.pdf": "attach", "monograph.pdf": "add", "strings.pdf": "attach" });
+    const out = await fileUploads(s, { files: ["strings.pdf", "misread.pdf", "monograph.pdf"] });
+    expect(Object.fromEntries(out.files.map((f) => [f.path, f.action]))).toEqual({ "strings.pdf": "attach", "misread.pdf": "confirm", "monograph.pdf": "add" });
+    expect(out.batch.find((b) => b.path === "strings.pdf")!.calls[0].arguments.item_key).toBe("ARX00001");
+    expect(out.batch.some((b) => b.path === "misread.pdf")).toBe(false);
+  });
+
+  it("forgets what it listed when the folder is turned off", async () => {
+    put("one.pdf", [["One Paper", prose(11)]]);
+    await scanUploads(s);
+    expect(uploadWorklist(s).total).toBe(1);
+    s.config = { ...s.config, uploadDir: null };
+    await scanUploads(s);
+    expect(uploadWorklist(s).total).toBe(0);
   });
 
   it("serves a file to zotero-mcp by its hash, on the LAN only", async () => {
