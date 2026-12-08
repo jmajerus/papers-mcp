@@ -144,9 +144,13 @@ describe("file_paper", () => {
   });
 
   it("attaches a free PDF to a paper in Zotero, by key, citekey, or DOI", async () => {
+    // The attached PDF is named for people, from the item's record: its authors, year, and title.
+    s.db.prepare("UPDATE items SET data = json_set(data, '$.creators', json('[{\"creatorType\":\"author\",\"lastName\":\"Roe\",\"firstName\":\"Ann\"}]')) WHERE key = 'INOPDF01'").run();
     const r = await filePaper(s, { papers: ["INOPDF01", "@citeinopdf02", "10.1000/have.1"] });
     expect(r.calls.map((c) => c.arguments)).toEqual([
-      { item_key: "INOPDF01", open_access: true }, { item_key: "INOPDF02", open_access: true }, { item_key: "INOPDF01", open_access: true },
+      { item_key: "INOPDF01", open_access: true, filename: "Roe - 2020 - Already Here.pdf" },
+      { item_key: "INOPDF02", open_access: true, filename: "2020 - No Free Copy.pdf" },
+      { item_key: "INOPDF01", open_access: true, filename: "Roe - 2020 - Already Here.pdf" },
     ]);
     expect(r.papers[2]).toMatchObject({ paper: "INOPDF01", action: "attach_pdf" });
   });
