@@ -1,6 +1,7 @@
 import { type CslItem, type CslName, proposeCitekey } from "@jmajerus/citekey";
 import type { Metadata } from "./lookup.js";
 import { now } from "./db.js";
+import { paperText } from "./web/layout.js";
 import type { Stores } from "./papers.js";
 import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
 
@@ -13,12 +14,18 @@ import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
  * with an a–z suffix as Better BibTeX does.
  */
 
+/** Words that make a name an organization's when the service doesn't say: "World Health Organization", "CERN Collaboration". */
+const GROUP_WORDS = /\b(organi[sz]ation|association|society|institute|institution|consortium|collaboration|group|committee|council|commission|foundation|university|college|agency|department|ministry|cent(?:er|re)|network|team|board|federation|initiative|programme|program|alliance|investigators|office|bureau|panel|union|corporation|company)s?\b/i;
+
 /**
  * A name as a lookup gives it: "Family, Given", or "Given Family" (PubMed: "Family GA"). Crossref gives a person as
  * "Family, Given" and an organization by its name alone, so a Crossref name without a comma is an organization.
+ * PubMed says which names are groups (group); OpenAlex and arXiv don't, so a name with an organization's word in it
+ * is taken as one. An organization is a literal, kept whole.
  */
-export function cslName(name: string, source?: string): CslName {
+export function cslName(name: string, source?: string, group = false): CslName {
   const n = name.trim();
+  if (group || (!n.includes(",") && GROUP_WORDS.test(n))) return { literal: n };
   if (n.includes(",")) {
     const [family, ...rest] = n.split(",");
     return { family: family.trim(), given: rest.join(",").trim() };
@@ -29,10 +36,11 @@ export function cslName(name: string, source?: string): CslName {
   return { family: words[words.length - 1], given: words.slice(0, -1).join(" ") };
 }
 
-export function cslOf(m: { title: string; authors: string[]; year: number | null; venue?: string | null }, source?: string): CslItem {
+export function cslOf(m: { title: string; authors: string[]; groups?: string[]; year: number | null; venue?: string | null }, source?: string): CslItem {
+  const groups = new Set(m.groups ?? []);
   return {
     title: m.title,
-    ...(m.authors.length ? { author: m.authors.map((a) => cslName(a, source)) } : {}),
+    ...(m.authors.length ? { author: m.authors.map((a) => cslName(a, source, groups.has(a))) } : {}),
     ...(m.year ? { issued: { "date-parts": [[m.year]] } } : {}),
   };
 }
@@ -120,6 +128,22 @@ export function keyOptions(s: Stores, csl: CslItem, taken: Set<string>): string[
     if (key && !out.includes(key)) out.push(key);
   }
   return out;
+}
+
+/**
+ * A PDF's name in Zotero as people read it, the way Zotero's own "Rename File from Parent Metadata" names it:
+ * "Taylor - 2017 - What's Wrong With Negative Liberty.pdf" (two authors "A and B", three or more "A et al."). Without
+ * it, an attachment downloaded from a URL is named after the URL's last part: a file's hash, or "file".
+ */
+export function pdfFileName(csl: CslItem): string {
+  const names = (csl.author ?? []).map((n) => ("literal" in n && n.literal ? n.literal : (n as { family?: string }).family ?? "")).filter(Boolean);
+  const who = names.length > 2 ? `${names[0]} et al.` : names.join(" and ");
+  const year = csl.issued?.["date-parts"]?.[0]?.[0];
+  let title = String(csl.title ?? "").replace(/<[^>]+>/g, "");
+  if (title.length > 100) title = `${title.slice(0, 100).replace(/\s+\S*$/, "")}`;
+  const name = [who, year ? String(year) : "", title].filter(Boolean).join(" - ")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+  return `${name || "Paper"}.pdf`;
 }
 
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */
@@ -269,21 +293,24 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
   const replace = fields.get("do") === "replace";
   const picked = [...new Set(fields.getAll("item"))];
   if (!picked.length) return { message: replace ? "Tick the papers whose keys to replace." : "Tick the papers whose keys to write.", sync: false };
-  const item = s.db.prepare("SELECT key, citekey, data FROM items WHERE key = ? AND trashed = 0");
+  const item = s.db.prepare("SELECT key, citekey, title, data FROM items WHERE key = ? AND trashed = 0");
   const taken = keysTaken(s);
   const problems: string[] = [];
   const groups: Call[][] = [];
+  const names = new Map<string, string>();
   for (const key of picked) {
     const want = (fields.get(`key:${key}`) ?? "").trim();
-    const row = item.get(key) as { key: string; citekey: string | null; data: string } | undefined;
+    const row = item.get(key) as { key: string; citekey: string | null; title: string; data: string } | undefined;
+    // Named for a person: its short title, with the Zotero key in brackets (it has the old key or none).
+    const who = row ? paperText({ key, citekey: null, title: row.title }) : key;
     const has = row?.citekey?.trim() || null;
     const was = (fields.get(`was:${key}`) ?? "").trim();
     if (!row) problems.push(`${key}: not in the library`);
-    else if (!replace && has) problems.push(`${key}: has ${has} already`);
-    else if (replace && (!has || has !== was)) problems.push(`${key}: its key is ${has ?? "gone"} now, not ${was}; reload the page`);
-    else if (!CITEKEY_SHAPE.test(want)) problems.push(`${key}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
-    else if (has && has.toLowerCase() === want.toLowerCase()) problems.push(`${key}: has ${want} already`);
-    else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${key}: ${want} is taken`);
+    else if (!replace && has) problems.push(`${who}: has ${has} already`);
+    else if (replace && (!has || has !== was)) problems.push(`${who}: its key is ${has ?? "gone"} now, not ${was}; reload the page`);
+    else if (!CITEKEY_SHAPE.test(want)) problems.push(`${who}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
+    else if (has && has.toLowerCase() === want.toLowerCase()) problems.push(`${who}: has ${want} already`);
+    else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${who}: ${want} is taken`);
     else {
       // Held before any call is made (all in this synchronous pass), so a filing or another press can't take it meanwhile.
       taken.add(want.toLowerCase());
@@ -292,10 +319,11 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
       try { extra = (JSON.parse(row.data) as { extra?: string }).extra; } catch { /* none */ }
       if (has && rawAliasLine(extra)) {
         releaseCitekey(s, want);
-        problems.push(`${key}: its Extra has a "tex.ids=" line, which can't be merged safely; change its key in Zotero, adding ${has} to that line`);
+        problems.push(`${who}: its Extra has a "tex.ids=" line, which can't be merged safely; change its key in Zotero, adding ${has} to that line`);
         continue;
       }
       groups.push(has ? replaceCalls(key, has, want, extra) : [citekeyCall(want, key)]);
+      names.set(key, who);
     }
   }
   const done = groups.length ? await callEach(s, groups) : [];
@@ -306,7 +334,8 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
     const wanted = (group[group.length - 1].arguments.fields as { citation_key: string }).citation_key;
     // Refused: the key wasn't written, so it's free again. Cut off: it may be written, so held until the index says or it lapses.
     if (d.refused) releaseCitekey(s, wanted);
-    problems.push(`${group[0].arguments.item_key ?? (group[0].arguments.item_keys as string[])[0]}: ${d.error}${d.made ? " (its old key was added to its aliases; the key itself wasn't changed)" : ""}`);
+    const itemKey = String(group[0].arguments.item_key ?? (group[0].arguments.item_keys as string[])[0]);
+    problems.push(`${names.get(itemKey) ?? itemKey}: ${d.error}${d.made ? " (its old key was added to its aliases; the key itself wasn't changed)" : ""}`);
   });
   const n = ok.length;
   const message = [

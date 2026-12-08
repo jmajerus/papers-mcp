@@ -24,6 +24,8 @@ export interface Metadata {
   pmid: string | null;
   title: string;
   authors: string[];
+  /** Those of the authors that are groups (an organization, a consortium), when the service says so (PubMed does). */
+  groups?: string[];
   year: number | null;
   venue: string | null;
   /** The Zotero item type it would be filed as. */
@@ -248,13 +250,14 @@ export async function lookupPmid(pmid: string, config: LookupConfig): Promise<Me
   url.searchParams.set("id", pmid);
   url.searchParams.set("retmode", "json");
   const body = (await getJson(url, config, "PubMed")) as { result?: Record<string, {
-    title?: string; authors?: { name: string }[]; pubdate?: string; fulljournalname?: string; source?: string; articleids?: { idtype: string; value: string }[]; error?: string;
+    title?: string; authors?: { name: string; authtype?: string }[]; pubdate?: string; fulljournalname?: string; source?: string; articleids?: { idtype: string; value: string }[]; error?: string;
   }> } | null;
   const r = body?.result?.[pmid];
   if (!r || r.error || !r.title) return null;
   return {
     doi: normalizeDoi(r.articleids?.find((a) => a.idtype === "doi")?.value), arxiv: null, pmid, title: r.title.replace(/\.$/, ""),
-    authors: (r.authors ?? []).map((a) => a.name), year: Number(r.pubdate?.match(/\d{4}/)?.[0]) || null, venue: r.fulljournalname ?? r.source ?? null,
+    authors: (r.authors ?? []).map((a) => a.name), groups: (r.authors ?? []).filter((a) => a.authtype === "CollectiveName").map((a) => a.name),
+    year: Number(r.pubdate?.match(/\d{4}/)?.[0]) || null, venue: r.fulljournalname ?? r.source ?? null,
     item_type: "journalArticle", source: "PubMed",
   };
 }

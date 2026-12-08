@@ -1,6 +1,7 @@
 import type { Call as ZoteroCall } from "./zoteroMcp.js";
 import { calibreSection, uploadSummary } from "./web/intakeForms.js";
-import { citekeyFor, citekeyForItem } from "./citekeys.js";
+import { paperName } from "./web/layout.js";
+import { citekeyFor, citekeyForItem, cslOfItem, pdfFileName } from "./citekeys.js";
 import { PAPER_TYPES, now } from "./db.js";
 import {
   type Identifier, type Metadata, type OpenAccess, LookupError, lookupArxiv, lookupDoi, lookupPmid, normalizeDoi, openAccessForDoi,
@@ -192,7 +193,7 @@ function attachOnly(s: Stores, item: ItemRow): { action: string; calls: Call[]; 
   if (!doi) return { action: "needs_pdf", calls: [], note: "It has no DOI to find a free copy by: a person supplies the PDF with zotero_attach_file(item_key, file_path or url)." };
   const oa = cachedOa(s, doi);
   return {
-    action: "attach_pdf", calls: [{ tool: "zotero_attach_file", arguments: { item_key: item.key, open_access: true } }],
+    action: "attach_pdf", calls: [{ tool: "zotero_attach_file", arguments: { item_key: item.key, open_access: true, filename: pdfFileName(cslOfItem(s, item)) } }],
     ...(oa && !oa.available ? { note: `No free copy was known when last checked (${oa.checked_at.slice(0, 10)}); zotero-mcp tries every source again.` } : {}),
   };
 }
@@ -394,7 +395,7 @@ export async function intakePage(s: Stores, done: { uploads?: string | null; cal
   const m = w.missing_pdf;
   const table = (rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) => rows.length
     ? `<table><thead><tr><th>Paper</th><th>Year</th><th>Title</th><th>DOI</th>${extra ? "<th></th>" : ""}</tr></thead><tbody>${rows.map((r) =>
-      `<tr><td><code>${esc(r.citekey ?? r.paper)}</code></td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${r.doi ? `<a href="https://doi.org/${esc(r.doi)}">${esc(r.doi)}</a>` : ""}</td>${extra ? `<td>${extra(r)}</td>` : ""}</tr>`).join("")}</tbody></table>`
+      `<tr><td>${paperName({ key: String(r.paper), citekey: r.citekey as string | null, title: r.title as string | null })}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${r.doi ? `<a href="https://doi.org/${esc(r.doi)}">${esc(r.doi)}</a>` : ""}</td>${extra ? `<td>${extra(r)}</td>` : ""}</tr>`).join("")}</tbody></table>`
     : '<p class="empty">None.</p>';
   // Long lists, folded: their headings and counts show, the rows open on a click.
   const section = (title: string, intro: string, rows: Record<string, unknown>[], extra?: (r: Record<string, unknown>) => string) =>

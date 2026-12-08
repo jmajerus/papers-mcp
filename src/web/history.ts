@@ -1,6 +1,6 @@
 import type { Stores } from "../papers.js";
 import { type AdminContext, page } from "./admin.js";
-import { esc, num } from "./layout.js";
+import { esc, num, paperName } from "./layout.js";
 import { FOLD_CSS } from "./library.js";
 
 /**
@@ -17,7 +17,7 @@ const KINDS: Record<string, string> = {
   added: "Added in Zotero", edited: "Edited in Zotero", indexed: "PDF indexed", intake: "Intake", quote: "Quote",
 };
 
-const paperLink = (key: string, label: string) => `<a href="/admin/papers/${esc(encodeURIComponent(key))}">${esc(label)}</a>`;
+const paperLink = (p: { key: string; citekey?: string | null; title?: string | null }) => `<a href="/admin/papers/${esc(encodeURIComponent(p.key))}">${paperName(p)}</a>`;
 const option = (value: string, label: string, selected: boolean) => `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
 
 function changes(s: Stores, since: string): Change[] {
@@ -26,26 +26,29 @@ function changes(s: Stores, since: string): Change[] {
     FROM items WHERE trashed = 0 AND (json_extract(data, '$.dateAdded') >= ? OR json_extract(data, '$.dateModified') >= ?)`).all(since, since) as
     { key: string; citekey: string | null; title: string; added: string | null; modified: string | null }[];
   for (const i of items) {
-    if (i.added && i.added >= since) out.push({ at: i.added, kind: "added", what: paperLink(i.key, i.citekey ?? i.key), detail: esc(i.title) });
+    if (i.added && i.added >= since) out.push({ at: i.added, kind: "added", what: paperLink(i), detail: esc(i.title) });
     // An edit is a modification some time after the item was added.
     if (i.modified && i.modified >= since && (!i.added || Date.parse(i.modified) - Date.parse(i.added) > 60_000)) {
-      out.push({ at: i.modified, kind: "edited", what: paperLink(i.key, i.citekey ?? i.key), detail: esc(i.title) });
+      out.push({ at: i.modified, kind: "edited", what: paperLink(i), detail: esc(i.title) });
     }
   }
   const files = s.db.prepare(`SELECT f.indexed_at, f.page_count, f.label_source, i.key, i.citekey, i.title FROM files f JOIN attachments a ON a.key = f.attachment_key
     JOIN items i ON i.key = a.parent_key WHERE f.indexed_at >= ?`).all(since) as { indexed_at: string; page_count: number | null; label_source: string | null; key: string; citekey: string | null; title: string }[];
-  for (const f of files) out.push({ at: f.indexed_at, kind: "indexed", what: paperLink(f.key, f.citekey ?? f.key), detail: `${esc(f.title)} <span class="note">${f.page_count ? `${num(f.page_count)} pp.` : ""}${f.label_source ? ` · labels: ${esc(f.label_source)}` : ""}</span>` });
+  for (const f of files) out.push({ at: f.indexed_at, kind: "indexed", what: paperLink(f), detail: `${esc(f.title)} <span class="note">${f.page_count ? `${num(f.page_count)} pp.` : ""}${f.label_source ? ` · labels: ${esc(f.label_source)}` : ""}</span>` });
   const intake = s.data.prepare("SELECT ident, input, status, title, item_key, updated_by, updated_at FROM intake WHERE updated_at >= ?").all(since) as
     { ident: string; input: string; status: string; title: string | null; item_key: string | null; updated_by: string | null; updated_at: string }[];
+  // Anchors and intake rows are in the data store; their papers' names are in the index.
+  const itemQ = s.db.prepare("SELECT key, citekey, title FROM items WHERE key = ?");
+  const named = (key: string) => (itemQ.get(key) as { key: string; citekey: string | null; title: string } | undefined) ?? { key, citekey: null, title: null };
   for (const r of intake) {
     const route = r.ident.startsWith("upload:") ? "upload-paper" : r.ident.startsWith("calibre:") ? `Calibre ${r.input}` : r.input;
-    out.push({ at: r.updated_at, kind: "intake", what: `<span class="chip">${esc(r.status)}</span>`, detail: `${esc(r.title ?? route)} <span class="note">${esc(route)}${r.item_key ? ` · ${r.item_key}` : ""}${r.updated_by ? ` · by ${esc(r.updated_by)}` : ""}</span>` });
+    out.push({ at: r.updated_at, kind: "intake", what: `<span class="chip">${esc(r.status)}</span>`, detail: `${esc(r.title ?? route)} <span class="note">${esc(route)}${r.item_key ? ` · ${paperLink(named(r.item_key))}` : ""}${r.updated_by ? ` · by ${esc(r.updated_by)}` : ""}</span>` });
   }
   const quotes = s.data.prepare(`SELECT c.at, c.kind, c.quote_id, a.item_key, a.page_label, a.text FROM anchor_changes c LEFT JOIN anchors a ON a.quote_id = c.quote_id WHERE c.at >= ?`).all(since) as
     { at: string; kind: string; quote_id: number; item_key: string | null; page_label: string | null; text: string | null }[];
   for (const q of quotes) {
     out.push({ at: q.at, kind: "quote", what: `<a href="/admin/quotes/${q.quote_id}">#${q.quote_id}</a> <span class="chip">${esc(q.kind)}</span>`,
-      detail: `${q.text ? `“${esc(q.text.slice(0, 140))}${q.text.length > 140 ? "…" : ""}”` : ""} <span class="note">${q.item_key ? paperLink(q.item_key, q.item_key) : ""}${q.page_label ? ` p. ${esc(q.page_label)}` : ""}</span>` });
+      detail: `${q.text ? `“${esc(q.text.slice(0, 140))}${q.text.length > 140 ? "…" : ""}”` : ""} <span class="note">${q.item_key ? paperLink(named(q.item_key)) : ""}${q.page_label ? ` p. ${esc(q.page_label)}` : ""}</span>` });
   }
   return out.sort((a, b) => b.at.localeCompare(a.at));
 }

@@ -1,10 +1,11 @@
+import { paperText } from "./web/layout.js";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import type { Readable } from "node:stream";
 import { type DB, getMeta, now, setMeta } from "./db.js";
 import { sha256 } from "./indexer.js";
-import { citekeyFor, citekeyForItem } from "./citekeys.js";
+import { citekeyFor, citekeyForItem, cslOf, cslOfItem, pdfFileName } from "./citekeys.js";
 import { libraryMatch } from "./intake.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError } from "./papers.js";
@@ -196,7 +197,7 @@ export async function saveUpload(s: Stores, name: string, body: Readable): Promi
     const same = sameFileIn(s, root, size, sha);
     if (same) { rmSync(part, { force: true }); return { path: same, message: `${file} is in the folder already, as ${same}.` }; }
     const held = holder(s.db, sha);
-    if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ?? held.key} (${held.title}).` }; }
+    if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ? `${held.citekey} (${held.title})` : paperText(held)}.` }; }
     // The name is taken by creating it exclusively, then the whole file replaces that empty placeholder.
     let target = file;
     for (let n = 2; ; n++) {
@@ -420,7 +421,7 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     if (existing) {
       if (hasPdf(s.db, existing.key)) { results.push({ ...base, action: "in_zotero", paper: existing.key, citekey: existing.citekey }); continue; }
       const cite = citekeyForItem(s, existing);
-      const attach: Call[] = [{ tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256) } }, ...(cite ? [cite.call] : [])];
+      const attach: Call[] = [{ tool: "zotero_attach_file", arguments: { item_key: existing.key, url: uploadUrl(s, u.sha256), filename: pdfFileName(cslOfItem(s, existing)) } }, ...(cite ? [cite.call] : [])];
       record(s, u, { status: "prepared", title: metadata.title, item_key: existing.key, doi, detail: attach }, by);
       batch.push({ path: u.path, calls: attach });
       results.push({ ...base, action: "attach", paper: existing.key, citekey: existing.citekey ?? cite?.key ?? null, zotero_title: existing.title });
@@ -429,7 +430,7 @@ export async function fileUploads(s: Stores, args: UploadFileArgs, by?: string) 
     const source = doi ? { source: doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
     const calls: Call[] = [
       { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
-      { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256) } },
+      { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: uploadUrl(s, u.sha256), filename: pdfFileName(cslOf(metadata, metadata.source)) } },
     ];
     const cite = citekeyFor(s, metadata);
     if (cite) calls.push(cite.call);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
+import { pdfFileName, aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, cslOf, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Metadata } from "../src/lookup.js";
@@ -31,6 +31,14 @@ describe("minting", () => {
     expect(cslName("Van der Berg JA", "PubMed")).toEqual({ family: "Van der Berg", given: "JA" });
     expect(cslName("UNESCO")).toEqual({ literal: "UNESCO" });
     expect(cslName("World Health Organization", "Crossref")).toEqual({ literal: "World Health Organization" });
+    // OpenAlex and arXiv don't mark groups: an organization's word in the name makes it one, kept whole.
+    expect(cslName("World Health Organization", "OpenAlex")).toEqual({ literal: "World Health Organization" });
+    expect(cslName("ATLAS Collaboration", "arXiv")).toEqual({ literal: "ATLAS Collaboration" });
+    expect(cslName("Ann Grouper", "OpenAlex")).toEqual({ family: "Grouper", given: "Ann" });
+    // PubMed says which names are groups, whatever words they use.
+    expect(cslName("Lancet Countdown", "PubMed", true)).toEqual({ literal: "Lancet Countdown" });
+    expect(cslOf({ title: "T", authors: ["Doe JA", "Lancet Countdown"], groups: ["Lancet Countdown"], year: 2020 }, "PubMed").author)
+      .toEqual([{ family: "Doe", given: "JA" }, { literal: "Lancet Countdown" }]);
     expect(citekeyFor(s, meta("Global Report on Health", ["World Health Organization"], 2020))?.key).toBe("who2020global");
     // A trailing credential isn't the author (@jmajerus/citekey 1.1.0).
     expect(citekeyFor(s, meta("Overcoming Loss", ["Maureen Duffy Ph.D."], 2013, "OpenAlex"))?.key).toBe("duffy2013overcoming");
@@ -124,8 +132,8 @@ describe("the Citekeys tab", () => {
     ]);
     expect(out.sync).toBe(true);
     expect(out.message).toContain("Wrote 1 citekey to Zotero");
-    expect(out.message).toContain("HAS00001: has roe2001other already");
-    expect(out.message).toContain("NEW00002: Error: item locked");
+    expect(out.message).toContain('"Other Work" (HAS00001): has roe2001other already');
+    expect(out.message).toContain(`"What's Wrong Here" (NEW00002): Error: item locked`);
 
     // Written, or refused and free again: a written key is held until the sync; the refused one is not.
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["taylor2017negative"]);
@@ -196,8 +204,8 @@ describe("keys that don't follow the rule", () => {
     ]);
     expect(out.sync).toBe(true);
     expect(out.message).toContain("Replaced 1 citekey in Zotero, each old key kept as an alias");
-    expect(out.message).toContain("OLD00003: Error: locked");
-    expect(out.message).toContain("OLD00002: its key is jones2019joint now, not somethingelse");
+    expect(out.message).toContain('"Joint Work on Mobility" (OLD00003): Error: locked');
+    expect(out.message).toContain('"Joint Work on Mobility" (OLD00002): its key is jones2019joint now, not somethingelse');
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["smith2019joint"]);
 
     // A raw "tex.ids=" line can't be merged through set_keys: left to Zotero, nothing written, the key free again.
@@ -207,5 +215,27 @@ describe("keys that don't follow the rule", () => {
     expect(calls).toEqual([]);
     expect(raw.message).toContain('has a "tex.ids=" line');
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations WHERE citekey = 'jones2019jointd'").get()).toBeUndefined();
+  });
+});
+
+describe("PDF names in Zotero", () => {
+  it("names a file as Zotero's own rename does, never by a hash", () => {
+    const y = (n: number) => ({ "date-parts": [[n]] });
+    expect(pdfFileName({ title: "What's Wrong With Negative Liberty", author: [{ family: "Taylor", given: "Charles" }], issued: y(2017) })).toBe("Taylor - 2017 - What's Wrong With Negative Liberty.pdf");
+    expect(pdfFileName({ title: "Joint", author: [{ family: "Jones" }, { family: "Smith" }], issued: y(2019) })).toBe("Jones and Smith - 2019 - Joint.pdf");
+    expect(pdfFileName({ title: "Many", author: [{ family: "A" }, { family: "B" }, { family: "C" }], issued: y(2001) })).toBe("A et al. - 2001 - Many.pdf");
+    expect(pdfFileName({ title: "Global Report: Health/Care?", author: [{ literal: "World Health Organization" }], issued: y(2020) })).toBe("World Health Organization - 2020 - Global Report Health Care.pdf");
+    expect(pdfFileName({ title: `${"word ".repeat(40)}end` }).length).toBeLessThanOrEqual(104);
+  });
+});
+
+describe("papers as people read them", () => {
+  it("names a paper by its citekey, else a short title with the Zotero key in brackets", async () => {
+    const { paperName, paperText, shortTitle } = await import("../src/web/layout.js");
+    expect(paperName({ key: "A3SFVZWG", citekey: "taylor2017whats", title: "x" })).toBe("<code>taylor2017whats</code>");
+    expect(paperName({ key: "A3SFVZWG", citekey: null, title: "What's Wrong With Negative Liberty" })).toBe('What&#39;s Wrong With Negative Liberty <span class="note">(A3SFVZWG)</span>');
+    expect(paperText({ key: "QG8TSDAQ", citekey: null, title: "Liberty: A Study of Freedom" })).toBe('"Liberty" (QG8TSDAQ)');
+    expect(shortTitle("The Long Title Of A Paper That Goes On And On Past The Limit")).toBe("The Long Title Of A Paper That Goes On…");
+    expect(shortTitle("")).toBe("Untitled");
   });
 });

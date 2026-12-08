@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { type DB, PAPER_TYPES, getMeta, now, setMeta } from "./db.js";
 import { LookupError, type Metadata, lookupArxiv, lookupDoi, normalizeDoi, searchReference } from "./lookup.js";
 import { type ItemRow, type Stores, ToolError, files } from "./papers.js";
-import { citekeyFor, citekeyForItem } from "./citekeys.js";
+import type { CslItem } from "@jmajerus/citekey";
+import { citekeyFor, citekeyForItem, cslOf, cslOfItem, pdfFileName } from "./citekeys.js";
 import { ADDED_KEY, type Call as ZoteroCall, filingOf, preparedCalls, sendState } from "./zoteroMcp.js";
 
 /**
@@ -189,16 +190,17 @@ export function stateOf(s: Stores, c: Candidate): { state: CalibreState; item?: 
   return { state: identifierOf(c) ? "add" : "match", row };
 }
 
-const attachCall = (s: Stores, c: Candidate, itemKey: string): Call => ({ tool: "zotero_attach_file", arguments: { item_key: itemKey, url: fileUrl(s, c.calibre_uuid) } });
+const attachCall = (s: Stores, c: Candidate, itemKey: string, csl: CslItem): Call =>
+  ({ tool: "zotero_attach_file", arguments: { item_key: itemKey, url: fileUrl(s, c.calibre_uuid), filename: pdfFileName(csl) } });
 
 /**
  * The three calls that file a record as a new item: add it with no PDF, attach the Calibre PDF, and mark it with
  * its UUID. zotero_batch_update's set_keys writes the "Calibre UUID: <uuid>" line and keeps the rest of Extra.
  */
-function addCalls(s: Stores, c: Candidate, source: { source: string; source_type: string }, collection: string): Call[] {
+function addCalls(s: Stores, c: Candidate, source: { source: string; source_type: string }, collection: string, csl: CslItem): Call[] {
   return [
     { tool: "zotero_add_item", arguments: { ...source, collections: [collection], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
-    attachCall(s, c, ADDED_KEY),
+    attachCall(s, c, ADDED_KEY, csl),
     { tool: "zotero_batch_update", arguments: { item_keys: [ADDED_KEY], set_keys: { [EXTRA_KEY]: c.calibre_uuid } } },
   ];
 }
@@ -253,7 +255,7 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
     }
     if (now_.item && !args.doi) {
       const cite = citekeyForItem(s, now_.item);
-      const attach = [attachCall(s, c, now_.item.key), ...(cite ? [cite.call] : [])];
+      const attach = [attachCall(s, c, now_.item.key, cslOfItem(s, now_.item)), ...(cite ? [cite.call] : [])];
       record(s, c, { status: "prepared", item_key: now_.item.key, doi: normalizeDoi(now_.item.doi), detail: attach }, by);
       batches.push({ calibre_uuid: c.calibre_uuid, title: c.title, calls: attach });
       results.push({ ...base, action: "attach", paper: now_.item.key, citekey: now_.item.citekey ?? cite?.key ?? null, zotero_title: now_.item.title });
@@ -294,7 +296,7 @@ export async function fileCalibrePapers(s: Stores, args: CalibreFileArgs, by?: s
       continue;
     }
     const source = metadata.doi ? { source: metadata.doi, source_type: "doi" } : { source: `https://arxiv.org/abs/${(id as { arxiv: string }).arxiv}`, source_type: "url" };
-    const calls = addCalls(s, c, source, collection);
+    const calls = addCalls(s, c, source, collection, cslOf(metadata, metadata.source));
     const cite = citekeyFor(s, metadata);
     if (cite) calls.push(cite.call);
     record(s, c, { status: "prepared", title: metadata.title, doi: metadata.doi, detail: calls }, by);
