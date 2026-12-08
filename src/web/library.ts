@@ -1,7 +1,7 @@
 import { keylessPapers, offRulePapers } from "../citekeys.js";
 import type { Stores } from "../papers.js";
 import { type AdminContext, JOURNAL, badge, page } from "./admin.js";
-import { esc, num } from "./layout.js";
+import { esc, num, paperName } from "./layout.js";
 
 /**
  * The admin's library pages, all read-only:
@@ -18,7 +18,7 @@ const PDF = `EXISTS (SELECT 1 FROM attachments a WHERE a.parent_key = i.key AND 
 const INDEXED = `EXISTS (SELECT 1 FROM attachments a JOIN files f ON f.attachment_key = a.key WHERE a.parent_key = i.key AND a.trashed = 0 AND f.status = 'indexed')`;
 
 const papersHref = (params: Record<string, string>) => `/admin/papers?${esc(new URLSearchParams({ show: "all", ...params }).toString())}`;
-const paperLink = (key: string, citekey: string | null) => `<a href="/admin/papers/${esc(encodeURIComponent(key))}"><code>${esc(citekey ?? key)}</code></a>`;
+const paperLink = (key: string, citekey: string | null, title: string | null) => `<a href="/admin/papers/${esc(encodeURIComponent(key))}">${paperName({ key, citekey, title })}</a>`;
 const option = (value: string, label: string, selected: boolean) => `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
 
 const JOURNAL_SORT: Record<string, [string, string]> = {
@@ -97,7 +97,7 @@ export function adminCitekeys(s: Stores, c: AdminContext, done: string | null = 
   const body = `<h1>Citekeys</h1><p class="sub">Citekeys come from Zotero (Better BibTeX). A paper added through the Web API (zotero-mcp, the intake page) gets none from Better BibTeX until a desktop Zotero assigns one, so papers-mcp proposes one by the rule corpus-mcp uses for books (author, year, first word of the title) and, when you press the button, writes it to Zotero's citation-key field, which Better BibTeX keeps. Fix other keys in Zotero; papers-mcp shows them as the next sync finds them.</p>${done ? `<p class="notice">${esc(done)}</p>` : ""}
 <h2>Used by more than one paper <span class="count">${num(new Set(shared.map((r) => r.citekey.toLowerCase())).size)}</span></h2>
 ${shared.length ? `<table><thead><tr><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th></tr></thead><tbody>${shared.map((r) =>
-    `<tr><td><code>${esc(r.citekey)}</code></td><td>${paperLink(r.key, r.key)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
+    `<tr><td><code>${esc(r.citekey)}</code></td><td>${paperLink(r.key, null, r.title)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">None.</p>'}
 <h2>Without a citekey <span class="count">${num(missing.length)}</span></h2>
 ${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" : '<p class="note">Writing from this page is off (PAPERS_ZOTERO_MCP_URL).</p>'}
 <table><thead><tr><th>Write</th><th>Citekey</th><th>Paper</th><th>Year</th><th>Title</th><th>Journal</th></tr></thead><tbody>${missing.map((r) =>
@@ -105,7 +105,7 @@ ${missing.length ? `<form method="post" action="/admin/citekeys">${writes ? "" :
 <td><input type="text" name="key:${esc(r.key)}" value="${esc(r.proposed ?? "")}" size="24" aria-label="Citekey" spellcheck="false"${r.options.length > 1 ? ` list="ck-${esc(r.key)}"` : ""}>${r.options.length > 1
       ? `<datalist id="ck-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}${r.blockers.length
       ? `<div class="bad-text">${esc(r.blockers.join(", "))}: fix the record in Zotero, or tick it to write this key anyway.</div>` : ""}</td>
-<td>${paperLink(r.key, null)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
+<td>${paperLink(r.key, null, r.title)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td><td>${esc(r.venue ?? "")}</td></tr>`).join("")}</tbody></table>
 ${writes ? '<p><button>Write the ticked citekeys to Zotero</button> <span class="note">through zotero-mcp; edit a key first, or pick another author&rsquo;s from its list. A key already taken is left out.</span></p>' : ""}</form>` : '<p class="empty">None.</p>'}
 ${offRuleSection(s, writes)}`;
   return page(c, "Citekeys", "/admin/citekeys", body);
@@ -126,7 +126,7 @@ function offRuleSection(s: Stores, writes: boolean): string {
 <td><code>${esc(r.citekey)}</code>${r.aliases.length ? `<div class="note">aliases: ${r.aliases.map((a) => `<code>${esc(a)}</code>`).join(" ")}</div>` : ""}</td>
 <td><input type="text" name="key:${esc(r.key)}" value="${esc(r.options[0])}" size="24" aria-label="New citekey" spellcheck="false"${r.options.length > 1 ? ` list="rk-${esc(r.key)}"` : ""}>${r.options.length > 1
       ? `<datalist id="rk-${esc(r.key)}">${r.options.map((o) => `<option value="${esc(o)}">`).join("")}</datalist><div class="note">or by another author: ${r.options.slice(1).map((o) => `<code>${esc(o)}</code>`).join(" ")}</div>` : ""}</td>
-<td>${paperLink(r.key, r.citekey)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>
+<td>${paperLink(r.key, r.citekey, r.title)}</td><td>${esc(r.year)}</td><td>${esc(r.title)}</td></tr>`).join("")}</tbody></table>
 ${writes ? '<p><button>Replace the ticked keys in Zotero</button> <span class="note">through zotero-mcp: the old key into the aliases first, then the new key.</span></p>' : ""}</form></details>`;
 }
 
@@ -140,13 +140,13 @@ const normTitle = (t: string) => t.toLowerCase().replace(/<[^>]+>/g, "").replace
 export function adminHealth(s: Stores, c: AdminContext): string {
   type Paper = { key: string; citekey: string | null; title: string; year: number | null; venue: string | null; item_type: string; doi: string | null; creators: string };
   const papers = s.db.prepare("SELECT key, citekey, title, year, venue, item_type, doi, creators FROM items WHERE trashed = 0").all() as Paper[];
-  const row = (p: Paper, extra = "") => `<tr><td>${paperLink(p.key, p.citekey)}</td><td>${esc(p.year)}</td><td>${esc(p.title)}</td><td>${esc(p.venue ?? "")}</td>${extra}</tr>`;
+  const row = (p: Paper, extra = "") => `<tr><td>${paperLink(p.key, p.citekey, p.title)}</td><td>${esc(p.year)}</td><td>${esc(p.title)}</td><td>${esc(p.venue ?? "")}</td>${extra}</tr>`;
 
   const files = s.db.prepare(`SELECT i.key, i.citekey, i.title, f.attachment_key, f.status, f.error, f.label_source FROM files f JOIN attachments a ON a.key = f.attachment_key
     JOIN items i ON i.key = a.parent_key WHERE a.trashed = 0 AND i.trashed = 0`).all() as { key: string; citekey: string | null; title: string; attachment_key: string; status: string; error: string | null; label_source: string | null }[];
-  const broken = files.filter((f) => f.status !== "indexed").map((f) => `<tr><td>${paperLink(f.key, f.citekey)}</td><td>${esc(f.title)}</td><td>${badge(f.status)}</td>
+  const broken = files.filter((f) => f.status !== "indexed").map((f) => `<tr><td>${paperLink(f.key, f.citekey, f.title)}</td><td>${esc(f.title)}</td><td>${badge(f.status)}</td>
 <td class="note">${esc(f.error ?? (f.status === "no_text" ? "a scan with no text layer" : f.status === "missing" ? "not on the WebDAV server" : ""))}</td></tr>`);
-  const fileLabels = files.filter((f) => f.status === "indexed" && f.label_source === "file").map((f) => `<tr><td>${paperLink(f.key, f.citekey)}</td><td>${esc(f.title)}</td>
+  const fileLabels = files.filter((f) => f.status === "indexed" && f.label_source === "file").map((f) => `<tr><td>${paperLink(f.key, f.citekey, f.title)}</td><td>${esc(f.title)}</td>
 <td><a href="/admin/papers/${esc(encodeURIComponent(f.attachment_key))}/read">Read</a></td></tr>`);
 
   const journalTypes = new Set(["journalArticle", "conferencePaper", "bookSection"]);
@@ -180,7 +180,7 @@ ${fold("Articles without a DOI", "Some never had one; the rest can be looked up.
 <h2>Duplicates</h2>
 ${fold("Same DOI", "Two Zotero items for one paper: merge them in Zotero.", ["Paper", "Year", "Title", "Journal", ""], dupRows(sameDoi))}
 ${fold("Same title", "Likely the same paper, or a preprint and its published version.", ["Paper", "Year", "Title", "Journal", ""], dupRows(sameTitle))}
-${fold("Same PDF", "One file attached more than once.", ["Paper", "Title", "File"], sameFile.map((f) => `<tr><td>${paperLink(f.key, f.citekey)}</td><td>${esc(f.title)}</td><td>${esc(f.filename ?? "(no file name)")}</td></tr>`))}`;
+${fold("Same PDF", "One file attached more than once.", ["Paper", "Title", "File"], sameFile.map((f) => `<tr><td>${paperLink(f.key, f.citekey, f.title)}</td><td>${esc(f.title)}</td><td>${esc(f.filename ?? "(no file name)")}</td></tr>`))}`;
   return page(c, "Library health", "/admin/health", body, { css: FOLD_CSS });
 }
 

@@ -1,6 +1,6 @@
 import type { Stores } from "../papers.js";
 import { type AdminContext, page } from "./admin.js";
-import { esc, num } from "./layout.js";
+import { esc, num, paperName } from "./layout.js";
 
 /**
  * /admin/quotes: every quote-mcp quote anchored in a paper here (src/anchors.ts), 200 to a page, orphaned ones first: their words
@@ -39,7 +39,7 @@ ${list.length ? `<p class="note">${list.length > PER_PAGE ? `${num((at - 1) * PE
     const item = items.get(a.item_key);
     const pages = a.page_label ? `p. ${esc(a.page_label)}${a.end_page_label && a.end_page_label !== a.page_label ? `–${esc(a.end_page_label)}` : ""}` : "";
     return `<tr><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
-<td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}"><code>${esc(item?.citekey ?? a.item_key)}</code></a><div class="note">${esc(item?.title ?? "not in the index")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
+<td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}">${item ? paperName({ key: a.item_key, citekey: item.citekey, title: item.title }) : `<span class="note">not in the index (${esc(a.item_key)})</span>`}</a><div class="note">${esc(item?.title ?? "")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
 <td style="white-space:nowrap"><a href="/admin/papers/${esc(encodeURIComponent(a.attachment_key))}/read?page=${a.start_page + 1}">${pages || `file p. ${a.start_page + 1}`}</a>${a.section ? `<div class="note">${esc(a.section)}</div>` : ""}</td>
 <td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”</td>
 <td>${a.status === "orphaned" ? '<span class="badge bad">orphaned</span>' : '<span class="badge good">found</span>'}<div class="note">${esc(a.updated_at.slice(0, 10))}</div></td></tr>`;

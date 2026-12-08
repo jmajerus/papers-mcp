@@ -1,3 +1,4 @@
+import { paperText } from "./web/layout.js";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, createWriteStream, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
@@ -196,7 +197,7 @@ export async function saveUpload(s: Stores, name: string, body: Readable): Promi
     const same = sameFileIn(s, root, size, sha);
     if (same) { rmSync(part, { force: true }); return { path: same, message: `${file} is in the folder already, as ${same}.` }; }
     const held = holder(s.db, sha);
-    if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ?? held.key} (${held.title}).` }; }
+    if (held) { rmSync(part, { force: true }); return { path: null, message: `${file} is already a Zotero PDF, of ${held.citekey ? `${held.citekey} (${held.title})` : paperText(held)}.` }; }
     // The name is taken by creating it exclusively, then the whole file replaces that empty placeholder.
     let target = file;
     for (let n = 2; ; n++) {

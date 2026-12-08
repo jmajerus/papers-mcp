@@ -1,6 +1,7 @@
 import { type CslItem, type CslName, proposeCitekey } from "@jmajerus/citekey";
 import type { Metadata } from "./lookup.js";
 import { now } from "./db.js";
+import { paperText } from "./web/layout.js";
 import type { Stores } from "./papers.js";
 import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
 
@@ -285,21 +286,24 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
   const replace = fields.get("do") === "replace";
   const picked = [...new Set(fields.getAll("item"))];
   if (!picked.length) return { message: replace ? "Tick the papers whose keys to replace." : "Tick the papers whose keys to write.", sync: false };
-  const item = s.db.prepare("SELECT key, citekey, data FROM items WHERE key = ? AND trashed = 0");
+  const item = s.db.prepare("SELECT key, citekey, title, data FROM items WHERE key = ? AND trashed = 0");
   const taken = keysTaken(s);
   const problems: string[] = [];
   const groups: Call[][] = [];
+  const names = new Map<string, string>();
   for (const key of picked) {
     const want = (fields.get(`key:${key}`) ?? "").trim();
-    const row = item.get(key) as { key: string; citekey: string | null; data: string } | undefined;
+    const row = item.get(key) as { key: string; citekey: string | null; title: string; data: string } | undefined;
+    // Named for a person: its short title, with the Zotero key in brackets (it has the old key or none).
+    const who = row ? paperText({ key, citekey: null, title: row.title }) : key;
     const has = row?.citekey?.trim() || null;
     const was = (fields.get(`was:${key}`) ?? "").trim();
     if (!row) problems.push(`${key}: not in the library`);
-    else if (!replace && has) problems.push(`${key}: has ${has} already`);
-    else if (replace && (!has || has !== was)) problems.push(`${key}: its key is ${has ?? "gone"} now, not ${was}; reload the page`);
-    else if (!CITEKEY_SHAPE.test(want)) problems.push(`${key}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
-    else if (has && has.toLowerCase() === want.toLowerCase()) problems.push(`${key}: has ${want} already`);
-    else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${key}: ${want} is taken`);
+    else if (!replace && has) problems.push(`${who}: has ${has} already`);
+    else if (replace && (!has || has !== was)) problems.push(`${who}: its key is ${has ?? "gone"} now, not ${was}; reload the page`);
+    else if (!CITEKEY_SHAPE.test(want)) problems.push(`${who}: "${want}" isn't a citekey (letters, digits and _ : . - +)`);
+    else if (has && has.toLowerCase() === want.toLowerCase()) problems.push(`${who}: has ${want} already`);
+    else if (taken.has(want.toLowerCase()) && !reservedFor(s, want, key)) problems.push(`${who}: ${want} is taken`);
     else {
       // Held before any call is made (all in this synchronous pass), so a filing or another press can't take it meanwhile.
       taken.add(want.toLowerCase());
@@ -308,10 +312,11 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
       try { extra = (JSON.parse(row.data) as { extra?: string }).extra; } catch { /* none */ }
       if (has && rawAliasLine(extra)) {
         releaseCitekey(s, want);
-        problems.push(`${key}: its Extra has a "tex.ids=" line, which can't be merged safely; change its key in Zotero, adding ${has} to that line`);
+        problems.push(`${who}: its Extra has a "tex.ids=" line, which can't be merged safely; change its key in Zotero, adding ${has} to that line`);
         continue;
       }
       groups.push(has ? replaceCalls(key, has, want, extra) : [citekeyCall(want, key)]);
+      names.set(key, who);
     }
   }
   const done = groups.length ? await callEach(s, groups) : [];
@@ -322,7 +327,8 @@ export async function citekeyAction(s: Stores, fields: URLSearchParams): Promise
     const wanted = (group[group.length - 1].arguments.fields as { citation_key: string }).citation_key;
     // Refused: the key wasn't written, so it's free again. Cut off: it may be written, so held until the index says or it lapses.
     if (d.refused) releaseCitekey(s, wanted);
-    problems.push(`${group[0].arguments.item_key ?? (group[0].arguments.item_keys as string[])[0]}: ${d.error}${d.made ? " (its old key was added to its aliases; the key itself wasn't changed)" : ""}`);
+    const itemKey = String(group[0].arguments.item_key ?? (group[0].arguments.item_keys as string[])[0]);
+    problems.push(`${names.get(itemKey) ?? itemKey}: ${d.error}${d.made ? " (its old key was added to its aliases; the key itself wasn't changed)" : ""}`);
   });
   const n = ok.length;
   const message = [

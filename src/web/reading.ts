@@ -3,7 +3,7 @@ import { MAX_QUOTE } from "../anchors.js";
 import { QuoteMcpError, readerQuotes } from "../quoteMcp.js";
 import { type FileRow, type ItemRow, type Stores, ToolError, describe, files, resolvePaper } from "../papers.js";
 import { type AdminContext, badge, page } from "./admin.js";
-import { esc, num, scriptHash } from "./layout.js";
+import { esc, num, paperText, scriptHash } from "./layout.js";
 
 /**
  * Reading (PLAN.md, stage 3), in the admin area because a paper's text is never public:
@@ -128,7 +128,7 @@ export function readerPage(s: Stores, c: AdminContext, id: string): ReaderAnswer
   const target = readerTarget(s, id);
   if (!target) {
     const item = lookup(s, id);
-    return { missing: item ? `${item.citekey ?? item.key} has no indexed PDF to read. Its page says why.` : `No paper ${id}.` };
+    return { missing: item ? `${paperText(item)} has no indexed PDF to read. Its page says why.` : `No paper ${id}.` };
   }
   if (target.redirect) return { redirect: `/admin/papers/${encodeURIComponent(target.file.attachment_key)}/read` };
   return { html: page(c, target.item.title || target.item.key, "/admin/papers", READER.body, { css: READER.css, script: READER.script }) };

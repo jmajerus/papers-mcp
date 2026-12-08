@@ -2,7 +2,7 @@ import { calibreWorklist, fileCalibrePapers } from "../calibre.js";
 import type { Stores } from "../papers.js";
 import { fileUploads, scanUploads, uploadIdent, uploadWorklist } from "../uploads.js";
 import { type Sent, markSent, sendPrepared } from "../zoteroMcp.js";
-import { esc, num, scriptHash } from "./layout.js";
+import { esc, num, paperName, scriptHash } from "./layout.js";
 
 /**
  * The intake page's two folders of PDFs, upload-paper and the Calibre migration, as forms: tick files, then
@@ -74,7 +74,7 @@ ${s.config.uploadDir ? `<div class="dropzone" id="dropzone"><label>Upload PDFs i
   const row = (group: string, f: (typeof w.files)[number], cell: string, selectable = true) =>
     `<tr>${selectable ? tick(group, "file", f.sha256) : "<td></td>"}<td>${file(f)}</td><td>${cell}</td></tr>`;
   const by = (state: string) => w.files.filter((f) => f.state === state);
-  const zotero = (f: (typeof w.files)[number]) => ("paper" in f && f.paper ? `<code>${esc(f.citekey ?? f.paper)}</code> ${esc(f.zotero_title ?? "")}` : "");
+  const zotero = (f: (typeof w.files)[number]) => ("paper" in f && f.paper ? `${paperName({ key: f.paper, citekey: f.citekey, title: f.zotero_title })}${f.citekey ? ` ${esc(f.zotero_title ?? "")}` : ""}` : "");
   const groups = [
     groupTable("u-ready", "Ready to file", by("prepared").map((f) => row("u-ready", f, filingCell(f.filing as Filing))), ["File", "Filing"]),
     groupTable("u-confirm", "Waiting on you: pick the record", by("confirm").map((f) => row("u-confirm", f, choices(`doi:${f.sha256}`, ("candidates" in f ? f.candidates ?? [] : []) as Candidate[]))), ["File", "Candidates"]),
@@ -115,7 +115,7 @@ export function calibreSection(s: Stores, done: string | null = null): string {
   const row = (group: string, r: R, cell: string, selectable = true) =>
     `<tr>${selectable ? tick(group, "record", r.calibre_uuid) : "<td></td>"}<td>${rec(r)}</td><td>${cell}</td></tr>`;
   const by = (state: string) => w.records.filter((r) => r.state === state);
-  const zotero = (r: R) => ("paper" in r && r.paper ? `<code>${esc(r.citekey ?? r.paper)}</code>` : "");
+  const zotero = (r: R) => ("paper" in r && r.paper ? paperName({ key: r.paper, citekey: r.citekey, title: "zotero_title" in r ? (r.zotero_title as string | null) : null }) : "");
   const groups = [
     groupTable("c-ready", "Ready to file", by("prepared").map((r) => row("c-ready", r, filingCell(r.filing as Filing))), ["Record", "Filing"]),
     groupTable("c-confirm", "Waiting on you: pick the record, or return it as a book", by("confirm").map((r) => row("c-confirm", r, choices(`doi:${r.calibre_uuid}`, ("candidates" in r ? r.candidates ?? [] : []) as Candidate[]))), ["Record", "Candidates"]),

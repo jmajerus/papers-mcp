@@ -124,8 +124,8 @@ describe("the Citekeys tab", () => {
     ]);
     expect(out.sync).toBe(true);
     expect(out.message).toContain("Wrote 1 citekey to Zotero");
-    expect(out.message).toContain("HAS00001: has roe2001other already");
-    expect(out.message).toContain("NEW00002: Error: item locked");
+    expect(out.message).toContain('"Other Work" (HAS00001): has roe2001other already');
+    expect(out.message).toContain(`"What's Wrong Here" (NEW00002): Error: item locked`);
 
     // Written, or refused and free again: a written key is held until the sync; the refused one is not.
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["taylor2017negative"]);
@@ -196,8 +196,8 @@ describe("keys that don't follow the rule", () => {
     ]);
     expect(out.sync).toBe(true);
     expect(out.message).toContain("Replaced 1 citekey in Zotero, each old key kept as an alias");
-    expect(out.message).toContain("OLD00003: Error: locked");
-    expect(out.message).toContain("OLD00002: its key is jones2019joint now, not somethingelse");
+    expect(out.message).toContain('"Joint Work on Mobility" (OLD00003): Error: locked');
+    expect(out.message).toContain('"Joint Work on Mobility" (OLD00002): its key is jones2019joint now, not somethingelse');
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations").pluck().all()).toEqual(["smith2019joint"]);
 
     // A raw "tex.ids=" line can't be merged through set_keys: left to Zotero, nothing written, the key free again.
@@ -218,5 +218,16 @@ describe("PDF names in Zotero", () => {
     expect(pdfFileName({ title: "Many", author: [{ family: "A" }, { family: "B" }, { family: "C" }], issued: y(2001) })).toBe("A et al. - 2001 - Many.pdf");
     expect(pdfFileName({ title: "Global Report: Health/Care?", author: [{ literal: "World Health Organization" }], issued: y(2020) })).toBe("World Health Organization - 2020 - Global Report Health Care.pdf");
     expect(pdfFileName({ title: `${"word ".repeat(40)}end` }).length).toBeLessThanOrEqual(104);
+  });
+});
+
+describe("papers as people read them", () => {
+  it("names a paper by its citekey, else a short title with the Zotero key in brackets", async () => {
+    const { paperName, paperText, shortTitle } = await import("../src/web/layout.js");
+    expect(paperName({ key: "A3SFVZWG", citekey: "taylor2017whats", title: "x" })).toBe("<code>taylor2017whats</code>");
+    expect(paperName({ key: "A3SFVZWG", citekey: null, title: "What's Wrong With Negative Liberty" })).toBe('What&#39;s Wrong With Negative Liberty <span class="note">(A3SFVZWG)</span>');
+    expect(paperText({ key: "QG8TSDAQ", citekey: null, title: "Liberty: A Study of Freedom" })).toBe('"Liberty" (QG8TSDAQ)');
+    expect(shortTitle("The Long Title Of A Paper That Goes On And On Past The Limit")).toBe("The Long Title Of A Paper That Goes On…");
+    expect(shortTitle("")).toBe("Untitled");
   });
 });

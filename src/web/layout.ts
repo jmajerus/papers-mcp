@@ -84,6 +84,27 @@ dl.entry dd { margin: 0; overflow-wrap: anywhere; }
 export const esc = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 export const num = (n: number) => n.toLocaleString("en");
 
+/** A title cut for a list: the part before any subtitle, at most about 40 characters, at a word. */
+export function shortTitle(title: string | null | undefined, max = 40): string {
+  const t = String(title ?? "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+  if (!t) return "Untitled";
+  const main = t.split(/[:?!]\s|\.\s/)[0];
+  return main.length <= max ? main : `${main.slice(0, max).replace(/\s+\S*$/, "")}…`;
+}
+
+type Named = { key: string; citekey?: string | null; title?: string | null };
+
+/**
+ * A paper as a person reads it: its citekey, or for a paper without one its short title, with the Zotero key in
+ * brackets for debugging. Never the key alone.
+ */
+export function paperName(p: Named): string {
+  return p.citekey ? `<code>${esc(p.citekey)}</code>` : `${esc(shortTitle(p.title))} <span class="note">(${esc(p.key)})</span>`;
+}
+
+/** paperName as plain text, for messages. */
+export const paperText = (p: Named) => (p.citekey ? p.citekey : `"${shortTitle(p.title)}" (${p.key})`);
+
 export interface Frame {
   site: string;
   title: string | null;

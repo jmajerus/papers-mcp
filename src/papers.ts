@@ -303,7 +303,7 @@ export function papersStatus(s: Stores) {
   const count = (sql: string, ...p: unknown[]) => s.db.prepare(sql).pluck().get(...p) as number;
   const byStatus = Object.fromEntries((s.db.prepare("SELECT status, COUNT(*) AS n FROM files GROUP BY status").all() as { status: string; n: number }[]).map((r) => [r.status, r.n]));
   const bySource = Object.fromEntries((s.db.prepare("SELECT label_source, COUNT(*) AS n FROM files WHERE label_source IS NOT NULL GROUP BY label_source").all() as { label_source: string; n: number }[]).map((r) => [r.label_source, r.n]));
-  const problems = s.db.prepare(`SELECT i.key AS paper, i.citekey, f.attachment_key AS attachment, f.status, f.error FROM files f JOIN attachments a ON a.key = f.attachment_key
+  const problems = s.db.prepare(`SELECT i.key AS paper, i.citekey, i.title, f.attachment_key AS attachment, a.filename, f.status, f.error FROM files f JOIN attachments a ON a.key = f.attachment_key
     JOIN items i ON i.key = a.parent_key WHERE f.status IN ('failed', 'no_text', 'missing') ORDER BY f.status, i.citekey LIMIT 50`).all();
   const papers = count("SELECT COUNT(*) FROM items WHERE trashed = 0");
   const withPdf = count(`SELECT COUNT(DISTINCT i.key) FROM items i JOIN attachments a ON a.parent_key = i.key WHERE i.trashed = 0 AND a.trashed = 0
