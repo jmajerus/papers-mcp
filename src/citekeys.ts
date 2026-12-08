@@ -131,19 +131,35 @@ export function keyOptions(s: Stores, csl: CslItem, taken: Set<string>): string[
 }
 
 /**
- * A PDF's name in Zotero as people read it, the way Zotero's own "Rename File from Parent Metadata" names it:
- * "Taylor - 2017 - What's Wrong With Negative Liberty.pdf" (two authors "A and B", three or more "A et al."). Without
- * it, an attachment downloaded from a URL is named after the URL's last part: a file's hash, or "file".
+ * A PDF's name in Zotero as people read it, exactly as Zotero 7's default "Rename File from Parent Metadata" names it
+ * ({{ firstCreator suffix=" - " }}{{ year suffix=" - " }}{{ title truncate="100" }}, then Zotero.File.getValidFileName),
+ * and as zotero-mcp names the free PDFs it finds: "Taylor - 2017 - What's Wrong With Negative Liberty.pdf" (two authors
+ * "A and B", three or more "A et al."). The title is whole, subtitle kept, cut at 100 characters. Without a name, an
+ * attachment downloaded from a URL is named after the URL's last part: a file's hash, or "file".
  */
 export function pdfFileName(csl: CslItem): string {
-  const names = (csl.author ?? []).map((n) => ("literal" in n && n.literal ? n.literal : (n as { family?: string }).family ?? "")).filter(Boolean);
+  const names = (csl.author ?? []).map((n) => ("literal" in n && n.literal ? n.literal : (n as { family?: string }).family ?? "")).map((n) => n.trim()).filter(Boolean);
   const who = names.length > 2 ? `${names[0]} et al.` : names.join(" and ");
   const year = csl.issued?.["date-parts"]?.[0]?.[0];
-  let title = String(csl.title ?? "").replace(/<[^>]+>/g, "");
-  if (title.length > 100) title = `${title.slice(0, 100).replace(/\s+\S*$/, "")}`;
-  const name = [who, year ? String(year) : "", title].filter(Boolean).join(" - ")
-    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
-  return `${name || "Paper"}.pdf`;
+  const title = String(csl.title ?? "").substring(0, 100).trim();
+  // An empty part is left out with its " - " (with no title, Zotero's template would leave one dangling).
+  return `${validFileName([who, year ? String(year) : "", title].filter(Boolean).join(" - ").replace(/<[^>]+>/g, "")) || "Paper"}.pdf`;
+}
+
+/** Zotero.File.getValidFileName, in its order: no space put in for what it deletes, and no other spacing changed. */
+function validFileName(name: string): string {
+  return name
+    .replace(/[/\\?*:|"<>]/g, "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\u2000-\u200A]/g, " ")
+    .replace(/[\u200B-\u200E]/g, "")
+    .replace(/[\u2028\u2029]/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    .normalize("NFC")
+    .replace(/[\u2068\u2069]/g, "")
+    .replace(/^\./, "")
+    .trim();
 }
 
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */

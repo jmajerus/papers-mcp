@@ -224,8 +224,13 @@ describe("PDF names in Zotero", () => {
     expect(pdfFileName({ title: "What's Wrong With Negative Liberty", author: [{ family: "Taylor", given: "Charles" }], issued: y(2017) })).toBe("Taylor - 2017 - What's Wrong With Negative Liberty.pdf");
     expect(pdfFileName({ title: "Joint", author: [{ family: "Jones" }, { family: "Smith" }], issued: y(2019) })).toBe("Jones and Smith - 2019 - Joint.pdf");
     expect(pdfFileName({ title: "Many", author: [{ family: "A" }, { family: "B" }, { family: "C" }], issued: y(2001) })).toBe("A et al. - 2001 - Many.pdf");
-    expect(pdfFileName({ title: "Global Report: Health/Care?", author: [{ literal: "World Health Organization" }], issued: y(2020) })).toBe("World Health Organization - 2020 - Global Report Health Care.pdf");
-    expect(pdfFileName({ title: `${"word ".repeat(40)}end` }).length).toBeLessThanOrEqual(104);
+    expect(pdfFileName({ title: "Global Report: Health/Care?", author: [{ literal: "World Health Organization" }], issued: y(2020) })).toBe("World Health Organization - 2020 - Global Report HealthCare.pdf");
+    // As Zotero names it: the title cut at exactly 100 characters (subtitle kept), deleted characters leave no space,
+    // and a missing part takes its " - " with it.
+    const long = `Already Here: ${"word ".repeat(30)}`;
+    expect(pdfFileName({ title: long, author: [{ family: "Roe" }], issued: y(2020) })).toBe(`Roe - 2020 - ${long.substring(0, 100).trim().replace(":", "")}.pdf`);
+    expect(pdfFileName({ title: "", author: [{ family: "Roe" }], issued: y(2020) })).toBe("Roe - 2020.pdf");
+    expect(pdfFileName({ title: "<i>Homo</i> sapiens\tnow\u200B.", issued: y(2020) })).toBe("2020 - Homo sapiens now..pdf");
   });
 });
 
