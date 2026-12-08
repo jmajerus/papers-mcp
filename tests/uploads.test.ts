@@ -116,11 +116,11 @@ describe("the folder", () => {
     expect(Object.fromEntries(out.files.map((f) => [f.path, f.action]))).toEqual({ "mobility.pdf": "add", "sub/have.pdf": "attach", "wrong.pdf": "confirm", "none.pdf": "confirm" });
     expect(out.batch.find((b) => b.path === "mobility.pdf")!.calls).toEqual([
       { tool: "zotero_add_item", arguments: { source: "10.1000/work.7", source_type: "doi", collections: ["Papers MCP/Staging"], create_missing_collections: true, if_exists: "file", attach_mode: "none" } },
-      { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: `http://papers.test:8000/api/uploads/${shaNew}.pdf` } },
+      { tool: "zotero_attach_file", arguments: { item_key: "<the key zotero_add_item returned>", url: `http://papers.test:8000/api/uploads/${shaNew}.pdf`, filename: "Doe - 2021 - Occupational Mobility and Meaning.pdf" } },
       { tool: "zotero_update_item", arguments: { item_key: "<the key zotero_add_item returned>", fields: { citation_key: "doe2021occupational" } }, when: "added" },
     ]);
     expect(out.batch.find((b) => b.path === "sub/have.pdf")!.calls).toEqual([
-      { tool: "zotero_attach_file", arguments: { item_key: "HAVE0001", url: `http://papers.test:8000/api/uploads/${shaHave}.pdf` } },
+      { tool: "zotero_attach_file", arguments: { item_key: "HAVE0001", url: `http://papers.test:8000/api/uploads/${shaHave}.pdf`, filename: "Already Here Without a File.pdf" } },
     ]);
     expect(out.files.find((f) => f.path === "wrong.pdf")!.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ doi: "10.1000/elsewhere" })]));
     expect((await intakeWorklist(s, {}, false)).lookups.items).toEqual([]);
@@ -251,7 +251,7 @@ describe("filing from the intake page", () => {
     const third = await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));
     expect(third.sync).toBe(true);
     expect(calls.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_attach_file", "zotero_update_item"]);
-    expect(calls[2].args).toEqual({ item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf` });
+    expect(calls[2].args).toEqual({ item_key: "NEWKEY01", url: `http://papers.test:8000/api/uploads/${sha}.pdf`, filename: "Doe - 2021 - Occupational Mobility and Meaning.pdf" });
     expect(uploadWorklist(s).files[0]).toMatchObject({ state: "sent", filing: { paper: "NEWKEY01", does: "sent" } });
     // Filing it again does nothing more, from the page or from an agent.
     await uploadAction(s, new URLSearchParams([["do", "file"], ["file", sha]]));

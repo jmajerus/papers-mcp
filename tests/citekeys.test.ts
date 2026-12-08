@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
+import { pdfFileName, aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Metadata } from "../src/lookup.js";
@@ -207,5 +207,16 @@ describe("keys that don't follow the rule", () => {
     expect(calls).toEqual([]);
     expect(raw.message).toContain('has a "tex.ids=" line');
     expect(s.data.prepare("SELECT citekey FROM citekey_reservations WHERE citekey = 'jones2019jointd'").get()).toBeUndefined();
+  });
+});
+
+describe("PDF names in Zotero", () => {
+  it("names a file as Zotero's own rename does, never by a hash", () => {
+    const y = (n: number) => ({ "date-parts": [[n]] });
+    expect(pdfFileName({ title: "What's Wrong With Negative Liberty", author: [{ family: "Taylor", given: "Charles" }], issued: y(2017) })).toBe("Taylor - 2017 - What's Wrong With Negative Liberty.pdf");
+    expect(pdfFileName({ title: "Joint", author: [{ family: "Jones" }, { family: "Smith" }], issued: y(2019) })).toBe("Jones and Smith - 2019 - Joint.pdf");
+    expect(pdfFileName({ title: "Many", author: [{ family: "A" }, { family: "B" }, { family: "C" }], issued: y(2001) })).toBe("A et al. - 2001 - Many.pdf");
+    expect(pdfFileName({ title: "Global Report: Health/Care?", author: [{ literal: "World Health Organization" }], issued: y(2020) })).toBe("World Health Organization - 2020 - Global Report Health Care.pdf");
+    expect(pdfFileName({ title: `${"word ".repeat(40)}end` }).length).toBeLessThanOrEqual(104);
   });
 });

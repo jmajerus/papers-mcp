@@ -163,9 +163,9 @@ export function adminHealth(s: Stores, c: AdminContext): string {
   const dupRows = (groups: Paper[][]) => groups.flatMap((g, n) => g.map((p, i) => row(p, i === 0 ? `<td rowspan="${g.length}" class="note">group ${n + 1}</td>` : "")));
   const sameDoi = dupes((p) => p.doi?.toLowerCase().replace(/^https?:\/\/(dx\.)?doi\.org\//, "") ?? null);
   const sameTitle = dupes((p) => { const t = normTitle(p.title); return t.length > 12 ? t : null; });
-  const sameFile = s.db.prepare(`SELECT f.sha256, i.key, i.citekey, i.title, f.attachment_key FROM files f JOIN attachments a ON a.key = f.attachment_key JOIN items i ON i.key = a.parent_key
+  const sameFile = s.db.prepare(`SELECT f.sha256, i.key, i.citekey, i.title, f.attachment_key, a.filename FROM files f JOIN attachments a ON a.key = f.attachment_key JOIN items i ON i.key = a.parent_key
     WHERE f.sha256 IS NOT NULL AND a.trashed = 0 AND i.trashed = 0 AND f.sha256 IN (SELECT f2.sha256 FROM files f2 JOIN attachments a2 ON a2.key = f2.attachment_key
-    WHERE a2.trashed = 0 AND f2.sha256 IS NOT NULL GROUP BY f2.sha256 HAVING COUNT(*) > 1) ORDER BY f.sha256`).all() as { sha256: string; key: string; citekey: string | null; title: string; attachment_key: string }[];
+    WHERE a2.trashed = 0 AND f2.sha256 IS NOT NULL GROUP BY f2.sha256 HAVING COUNT(*) > 1) ORDER BY f.sha256`).all() as { sha256: string; key: string; citekey: string | null; title: string; attachment_key: string; filename: string | null }[];
 
   const total = broken.length + fileLabels.length + noYear.length + noJournal.length + noAuthors.length + sameDoi.length + sameTitle.length + sameFile.length;
   const body = `<h1>Library health</h1><p class="sub">${num(total)} things to look at across ${num(papers.length)} papers. Metadata is fixed in Zotero; papers-mcp shows the fix after the next sync.</p>
@@ -180,7 +180,7 @@ ${fold("Articles without a DOI", "Some never had one; the rest can be looked up.
 <h2>Duplicates</h2>
 ${fold("Same DOI", "Two Zotero items for one paper: merge them in Zotero.", ["Paper", "Year", "Title", "Journal", ""], dupRows(sameDoi))}
 ${fold("Same title", "Likely the same paper, or a preprint and its published version.", ["Paper", "Year", "Title", "Journal", ""], dupRows(sameTitle))}
-${fold("Same PDF", "One file attached more than once.", ["Paper", "Title", "File"], sameFile.map((f) => `<tr><td>${paperLink(f.key, f.citekey)}</td><td>${esc(f.title)}</td><td><code>${esc(f.sha256.slice(0, 12))}</code></td></tr>`))}`;
+${fold("Same PDF", "One file attached more than once.", ["Paper", "Title", "File"], sameFile.map((f) => `<tr><td>${paperLink(f.key, f.citekey)}</td><td>${esc(f.title)}</td><td>${esc(f.filename ?? "(no file name)")}</td></tr>`))}`;
   return page(c, "Library health", "/admin/health", body, { css: FOLD_CSS });
 }
 

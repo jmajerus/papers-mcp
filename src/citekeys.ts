@@ -122,6 +122,22 @@ export function keyOptions(s: Stores, csl: CslItem, taken: Set<string>): string[
   return out;
 }
 
+/**
+ * A PDF's name in Zotero as people read it, the way Zotero's own "Rename File from Parent Metadata" names it:
+ * "Taylor - 2017 - What's Wrong With Negative Liberty.pdf" (two authors "A and B", three or more "A et al."). Without
+ * it, an attachment downloaded from a URL is named after the URL's last part: a file's hash, or "file".
+ */
+export function pdfFileName(csl: CslItem): string {
+  const names = (csl.author ?? []).map((n) => ("literal" in n && n.literal ? n.literal : (n as { family?: string }).family ?? "")).filter(Boolean);
+  const who = names.length > 2 ? `${names[0]} et al.` : names.join(" and ");
+  const year = csl.issued?.["date-parts"]?.[0]?.[0];
+  let title = String(csl.title ?? "").replace(/<[^>]+>/g, "");
+  if (title.length > 100) title = `${title.slice(0, 100).replace(/\s+\S*$/, "")}`;
+  const name = [who, year ? String(year) : "", title].filter(Boolean).join(" - ")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+  return `${name || "Paper"}.pdf`;
+}
+
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */
 export const CITEKEY_SHAPE = /^[A-Za-z0-9_][A-Za-z0-9_:.\-+]{0,79}$/;
 

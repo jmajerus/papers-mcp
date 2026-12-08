@@ -129,10 +129,10 @@ describe("a batch", () => {
     expect(add.map((c) => c.tool)).toEqual(["zotero_add_item", "zotero_attach_file", "zotero_batch_update", "zotero_update_item"]);
     expect(add[3]).toMatchObject({ when: "added", arguments: { item_key: "<the key zotero_add_item returned>", fields: { citation_key: "doe2021new" } } });
     expect(add[0].arguments).toMatchObject({ source: "10.1000/new.1", source_type: "doi", attach_mode: "none", if_exists: "file", collections: ["Papers MCP/Staging"] });
-    expect(add[1].arguments).toEqual({ item_key: "<the key zotero_add_item returned>", url: `${CORPUS}/api/papers/candidates/u-new/file` });
+    expect(add[1].arguments).toEqual({ item_key: "<the key zotero_add_item returned>", url: `${CORPUS}/api/papers/candidates/u-new/file`, filename: "Doe - 2021 - A New Paper on Work.pdf" });
     expect(add[2].arguments).toEqual({ item_keys: ["<the key zotero_add_item returned>"], set_keys: { "Calibre UUID": "u-new" } });
     expect(out.batch.find((b) => b.calibre_uuid === "u-zot")!.calls).toEqual([
-      { tool: "zotero_attach_file", arguments: { item_key: "ZNOPDF01", url: `${CORPUS}/api/papers/candidates/u-zot/file` } },
+      { tool: "zotero_attach_file", arguments: { item_key: "ZNOPDF01", url: `${CORPUS}/api/papers/candidates/u-zot/file`, filename: "Matched Without PDF.pdf" } },
     ]);
     const wrong = out.records.find((r) => r.calibre_uuid === "u-wrong")!;
     expect(wrong.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ doi: "10.1000/new.1" }), expect.objectContaining({ doi: "10.5/cand" })]));
