@@ -146,7 +146,10 @@ export function pdfFileName(csl: CslItem): string {
   return `${validFileName([who, year ? String(year) : "", title].filter(Boolean).join(" - ").replace(/<[^>]+>/g, "")) || "Paper"}.pdf`;
 }
 
-/** Zotero.File.getValidFileName, in its order: no space put in for what it deletes, and no other spacing changed. */
+/**
+ * Zotero.File.getValidFileName, in its order: no space put in for what it deletes, and no other spacing changed (each
+ * part was trimmed before; a space left before a deleted last character stays, as in Zotero).
+ */
 function validFileName(name: string): string {
   return name
     .replace(/[/\\?*:|"<>]/g, "")
@@ -159,8 +162,7 @@ function validFileName(name: string): string {
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/g, "")
     .normalize("NFC")
     .replace(/[\u2068\u2069]/g, "")
-    .replace(/^\./, "")
-    .trim();
+    .replace(/^\./, "");
 }
 
 /** A citekey's shape: letters, digits, and the punctuation Better BibTeX keys use. */
