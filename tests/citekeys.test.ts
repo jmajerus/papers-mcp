@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pdfFileName, aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
+import { pdfFileName, aliasesOf, citekeyAction, citekeyFor, citekeyForItem, cslName, cslOf, followsRule, keylessPapers, mintCitekey, offRulePapers, replaceCalls } from "../src/citekeys.js";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import type { Metadata } from "../src/lookup.js";
@@ -31,6 +31,14 @@ describe("minting", () => {
     expect(cslName("Van der Berg JA", "PubMed")).toEqual({ family: "Van der Berg", given: "JA" });
     expect(cslName("UNESCO")).toEqual({ literal: "UNESCO" });
     expect(cslName("World Health Organization", "Crossref")).toEqual({ literal: "World Health Organization" });
+    // OpenAlex and arXiv don't mark groups: an organization's word in the name makes it one, kept whole.
+    expect(cslName("World Health Organization", "OpenAlex")).toEqual({ literal: "World Health Organization" });
+    expect(cslName("ATLAS Collaboration", "arXiv")).toEqual({ literal: "ATLAS Collaboration" });
+    expect(cslName("Ann Grouper", "OpenAlex")).toEqual({ family: "Grouper", given: "Ann" });
+    // PubMed says which names are groups, whatever words they use.
+    expect(cslName("Lancet Countdown", "PubMed", true)).toEqual({ literal: "Lancet Countdown" });
+    expect(cslOf({ title: "T", authors: ["Doe JA", "Lancet Countdown"], groups: ["Lancet Countdown"], year: 2020 }, "PubMed").author)
+      .toEqual([{ family: "Doe", given: "JA" }, { literal: "Lancet Countdown" }]);
     expect(citekeyFor(s, meta("Global Report on Health", ["World Health Organization"], 2020))?.key).toBe("who2020global");
     // A trailing credential isn't the author (@jmajerus/citekey 1.1.0).
     expect(citekeyFor(s, meta("Overcoming Loss", ["Maureen Duffy Ph.D."], 2013, "OpenAlex"))?.key).toBe("duffy2013overcoming");

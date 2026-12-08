@@ -18,12 +18,12 @@ const c = { publicLevel: "none" };
 const servers: http.Server[] = [];
 const today = new Date().toISOString();
 
-function putItem(key: string, d: Record<string, unknown>, pdf?: { status?: string; labels?: string; sha?: string }) {
+function putItem(key: string, d: Record<string, unknown>, pdf?: { status?: string; labels?: string; sha?: string; filename?: string }) {
   const data = { key, itemType: "journalArticle", dateAdded: today, dateModified: today, ...d };
   s.db.prepare(`INSERT INTO items (key, version, item_type, title, creators, year, venue, doi, citekey, data) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(key, data.itemType, d.title, JSON.stringify(d.creators ?? [{ name: "Doe, Ann" }]), d.year ?? null, d.venue ?? null, d.DOI ?? null, d.citekey ?? null, JSON.stringify(data));
   if (pdf) {
-    s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode) VALUES (?, 1, ?, 'application/pdf', 'imported_file')").run(`P${key}`, key);
+    s.db.prepare("INSERT INTO attachments (key, version, parent_key, content_type, link_mode, filename) VALUES (?, 1, ?, 'application/pdf', 'imported_file', ?)").run(`P${key}`, key, pdf.filename ?? null);
     s.db.prepare("INSERT INTO files (attachment_key, status, page_count, label_source, checked_at, indexed_at, sha256) VALUES (?, ?, 3, ?, ?, ?, ?)")
       .run(`P${key}`, pdf.status ?? "indexed", pdf.labels ?? "pdf", today, (pdf.status ?? "indexed") === "indexed" ? today : null, pdf.sha ?? null);
   }
@@ -31,7 +31,7 @@ function putItem(key: string, d: Record<string, unknown>, pdf?: { status?: strin
 
 beforeAll(() => {
   s = { db: openIndex(":memory:"), data: openData(":memory:"), config: loadConfig({ PAPERS_QUOTE_MCP_URL: "off", PAPERS_CORPUS_URL: "off", PAPERS_UPLOAD_DIR: "off", PAPERS_HOLDINGS_URL: "off", PAPERS_ZOTERO_MCP_URL: "off" }) };
-  putItem("A1", { title: "Work and Meaning", venue: "Journal of Work", year: 2021, DOI: "10.1/a", citekey: "doe2021work", collections: ["C1"] }, { sha: "same" });
+  putItem("A1", { title: "Work and Meaning", venue: "Journal of Work", year: 2021, DOI: "10.1/a", citekey: "doe2021work", collections: ["C1"] }, { sha: "same", filename: "Doe - 2021 - Work & <Meaning>.pdf" });
   putItem("A2", { title: "Meaning at Work Again", venue: "journal of work ", year: 2019, DOI: "10.1/b", citekey: "doe2019meaning", collections: ["C2"] }, { labels: "file", sha: "same" });
   putItem("A3", { title: "Work and Meaning", venue: "Social Forces", year: 2010, DOI: "10.1/A", citekey: "doe2021work" }, { status: "failed" });
   putItem("A4", { title: "Untitled Notes Without Much", creators: [] });
@@ -88,6 +88,11 @@ describe("the library", () => {
     for (const heading of ["Not indexed", "Page labels are file positions", "No year", "No authors", "Same DOI", "Same title", "Same PDF"]) {
       expect(html).toMatch(new RegExp(`${heading}</strong> <span class="count">[1-9]`));
     }
+    // Same PDF names each copy by its file name, escaped, never by the file's hash.
+    const samePdf = html.slice(html.indexOf("Same PDF</strong>"));
+    expect(samePdf).toContain("<td>Doe - 2021 - Work &amp; &lt;Meaning&gt;.pdf</td>");
+    expect(samePdf).toContain("<td>(no file name)</td>");
+    expect(samePdf).not.toContain(">same<");
   });
 });
 

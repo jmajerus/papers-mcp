@@ -14,12 +14,18 @@ import { ADDED_KEY, type Call, callEach } from "./zoteroMcp.js";
  * with an a–z suffix as Better BibTeX does.
  */
 
+/** Words that make a name an organization's when the service doesn't say: "World Health Organization", "CERN Collaboration". */
+const GROUP_WORDS = /\b(organi[sz]ation|association|society|institute|institution|consortium|collaboration|group|committee|council|commission|foundation|university|college|agency|department|ministry|cent(?:er|re)|network|team|board|federation|initiative|programme|program|alliance|investigators|office|bureau|panel|union|corporation|company)s?\b/i;
+
 /**
  * A name as a lookup gives it: "Family, Given", or "Given Family" (PubMed: "Family GA"). Crossref gives a person as
  * "Family, Given" and an organization by its name alone, so a Crossref name without a comma is an organization.
+ * PubMed says which names are groups (group); OpenAlex and arXiv don't, so a name with an organization's word in it
+ * is taken as one. An organization is a literal, kept whole.
  */
-export function cslName(name: string, source?: string): CslName {
+export function cslName(name: string, source?: string, group = false): CslName {
   const n = name.trim();
+  if (group || (!n.includes(",") && GROUP_WORDS.test(n))) return { literal: n };
   if (n.includes(",")) {
     const [family, ...rest] = n.split(",");
     return { family: family.trim(), given: rest.join(",").trim() };
@@ -30,10 +36,11 @@ export function cslName(name: string, source?: string): CslName {
   return { family: words[words.length - 1], given: words.slice(0, -1).join(" ") };
 }
 
-export function cslOf(m: { title: string; authors: string[]; year: number | null; venue?: string | null }, source?: string): CslItem {
+export function cslOf(m: { title: string; authors: string[]; groups?: string[]; year: number | null; venue?: string | null }, source?: string): CslItem {
+  const groups = new Set(m.groups ?? []);
   return {
     title: m.title,
-    ...(m.authors.length ? { author: m.authors.map((a) => cslName(a, source)) } : {}),
+    ...(m.authors.length ? { author: m.authors.map((a) => cslName(a, source, groups.has(a))) } : {}),
     ...(m.year ? { issued: { "date-parts": [[m.year]] } } : {}),
   };
 }
