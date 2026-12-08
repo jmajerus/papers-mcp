@@ -231,6 +231,7 @@ describe("PDF names in Zotero", () => {
     expect(pdfFileName({ title: long, author: [{ family: "Roe" }], issued: y(2020) })).toBe(`Roe - 2020 - ${long.substring(0, 100).trim().replace(":", "")}.pdf`);
     expect(pdfFileName({ title: "", author: [{ family: "Roe" }], issued: y(2020) })).toBe("Roe - 2020.pdf");
     expect(pdfFileName({ title: "<i>Homo</i> sapiens\tnow\u200B.", issued: y(2020) })).toBe("2020 - Homo sapiens now..pdf");
+    expect(pdfFileName({ title: "Why 𝜋 Matters 🙂", issued: y(2020) })).toBe("2020 - Why  Matters.pdf");
   });
 });
 

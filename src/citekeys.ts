@@ -155,7 +155,8 @@ function validFileName(name: string): string {
     .replace(/[\u200B-\u200E]/g, "")
     .replace(/[\u2028\u2029]/g, " ")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    // Zotero's class has no u flag, so it deletes every surrogate: any character beyond U+FFFF (an emoji, 𝜋) goes.
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/g, "")
     .normalize("NFC")
     .replace(/[\u2068\u2069]/g, "")
     .replace(/^\./, "")
