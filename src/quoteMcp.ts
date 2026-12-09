@@ -79,7 +79,10 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
 export type HeldReason = "tagged" | "agent" | "fragment" | "unchecked" | "note" | "unparsed";
 
 /** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
-export interface PublicFlags { site: string; builtAt: string | null; quotes: Map<number, { shown: boolean; held: HeldReason | null }> }
+export interface PublicFlags { site: string; builtAt: string | null; quotes: Map<number, PublicFlag> }
+
+/** One quote's place: shown on the site as last built; held, quote-mcp's reason now; promoted, a person's decision over the rules. */
+export interface PublicFlag { shown: boolean; held: HeldReason | null; promoted?: boolean }
 
 /**
  * quote-mcp's public decision for these quotes (POST /api/papers/public), asked on every read so it is never a stale copy.
@@ -94,10 +97,12 @@ export async function publicFlags(base: string, ids: number[]): Promise<PublicFl
     if (res.status !== 200) return null;
     const b = (await res.json()) as { site?: unknown; site_built_at?: unknown; quotes?: unknown };
     if (typeof b.site !== "string" || !Array.isArray(b.quotes)) return null;
-    const quotes = new Map<number, { shown: boolean; held: HeldReason | null }>();
-    for (const q of b.quotes as { quote_id?: unknown; shown?: unknown; held?: unknown }[]) {
+    const quotes = new Map<number, PublicFlag>();
+    for (const q of b.quotes as { quote_id?: unknown; shown?: unknown; held?: unknown; promoted?: unknown }[]) {
       if (Number.isSafeInteger(q.quote_id) && typeof q.shown === "boolean") {
-        quotes.set(q.quote_id as number, { shown: q.shown, held: typeof q.held === "string" ? (q.held as HeldReason) : null });
+        quotes.set(q.quote_id as number, {
+          shown: q.shown, held: typeof q.held === "string" ? (q.held as HeldReason) : null, ...(q.promoted === true ? { promoted: true } : {}),
+        });
       }
     }
     return { site: b.site, builtAt: typeof b.site_built_at === "string" ? b.site_built_at : null, quotes };

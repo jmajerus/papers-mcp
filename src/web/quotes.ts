@@ -16,7 +16,7 @@ import { esc, num, paperName } from "./layout.js";
 interface Anchor { quote_id: number; item_key: string; attachment_key: string; start_page: number; page_label: string | null; end_page_label: string | null; section: string | null; text: string; status: string; updated_at: string }
 
 const HELD: Record<HeldReason, string> = { tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked",
-  note: "a note: the site doesn't share notes", unparsed: "the import couldn't read it" };
+  note: "a note: the site doesn't share notes", unparsed: "couldn't be read" };
 
 /** A quote's place on quote-mcp's public site: public, private (and why), or not known. */
 type Visibility = { kind: "public"; change?: string } | { kind: "private"; why: string } | { kind: "unknown" };
@@ -27,7 +27,8 @@ function visibilityOf(pub: PublicFlags | null, id: number): Visibility {
   const q = pub.quotes.get(id);
   if (!q) return { kind: "unknown" };
   // shown is the built site; held is quote-mcp's reason now. When they disagree, the next build settles it.
-  if (q.shown) return q.held ? { kind: "public", change: `leaves at the next build: ${HELD[q.held] ?? q.held}` } : { kind: "public" };
+  // A promoted quote says so: a person's decision over the rules, which quote-mcp's admin can take back.
+  if (q.shown) return q.held ? { kind: "public", change: `leaves at the next build: ${HELD[q.held] ?? q.held}` } : { kind: "public", ...(q.promoted ? { change: "promoted" } : {}) };
   return { kind: "private", why: q.held ? HELD[q.held] ?? q.held : "promoted: joins at the next build" };
 }
 

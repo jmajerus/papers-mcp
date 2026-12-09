@@ -127,6 +127,8 @@ describe("quotes and history", () => {
     expect(changed).toContain("private · promoted: joins at the next build");
     const note = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: "note" as const }]]) });
     expect(note).toContain("private · a note: the site doesn&#39;t share notes");
+    const promoted = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[7, { shown: true, held: null, promoted: true }]]) });
+    expect(promoted).toContain("public · promoted");
   });
 
   it("asks quote-mcp for the public decision, and gives up quietly without it", async () => {
@@ -137,7 +139,7 @@ describe("quotes and history", () => {
       req.on("end", () => {
         if (req.url !== "/api/papers/public") return void res.writeHead(404).end();
         asked = JSON.parse(body);
-        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ site: "quotes", site_built_at: "2026-12-09T10:00:00Z", quotes: [{ quote_id: 7, shown: true, held: null }, { quote_id: 8, shown: false, held: "tagged" }, { quote_id: "x" }] }));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ site: "quotes", site_built_at: "2026-12-09T10:00:00Z", quotes: [{ quote_id: 7, shown: true, held: null }, { quote_id: 8, shown: false, held: "tagged" }, { quote_id: 9, shown: true, held: null, promoted: true }, { quote_id: "x" }] }));
       });
     });
     servers.push(server);
@@ -147,7 +149,7 @@ describe("quotes and history", () => {
     expect(asked).toEqual({ ids: [7, 8] });
     expect(pub?.site).toBe("quotes");
     expect(pub?.builtAt).toBe("2026-12-09T10:00:00Z");
-    expect([...pub!.quotes.entries()]).toEqual([[7, { shown: true, held: null }], [8, { shown: false, held: "tagged" }]]);
+    expect([...pub!.quotes.entries()]).toEqual([[7, { shown: true, held: null }], [8, { shown: false, held: "tagged" }], [9, { shown: true, held: null, promoted: true }]]);
     expect(await publicFlags(`${base}/nowhere`, [7])).toBeNull();
     expect(await publicFlags("http://127.0.0.1:9", [7])).toBeNull();
   });
