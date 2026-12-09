@@ -117,7 +117,14 @@ describe("quotes and history", () => {
     expect(none).not.toContain('name="vis"');
     expect(none).toContain("quote-mcp didn't say");
     // A site that shows no quotes' words makes none public.
-    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "works" })).not.toContain('class="public"');
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "catalogue" })).not.toContain('class="public"');
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "none", builtAt: null })).toContain("isn't built yet");
+    // Changed since the last build: the built site says one thing, quote-mcp's reason now another.
+    const since = { ...pub, quotes: new Map([[7, { shown: true, held: "tagged" as const }], [8, { shown: false, held: null }]]) };
+    const changed = adminQuotes(s, c, new URLSearchParams(), since);
+    expect(changed).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
+    expect(changed).toContain("public · leaves at the next build: tagged private");
+    expect(changed).toContain("private · promoted: joins at the next build");
   });
 
   it("asks quote-mcp for the public decision, and gives up quietly without it", async () => {

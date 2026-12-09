@@ -8,7 +8,9 @@ import { esc, num, paperName } from "./layout.js";
  * aren't in the paper's PDF any more, so quote-mcp can't show where they are. Each opens the Reader at its page,
  * and its quote in quote-mcp's admin (/admin/quotes/<id> redirects there). Read-only: quotes are edited in quote-mcp.
  * Whether quote-mcp's public site shows a quote is asked of quote-mcp on each view (pub): a public quote's row is
- * faintly shaded and says "public"; a held one says why. Without quote-mcp's answer, neither is shown.
+ * faintly shaded and says "public"; a held one says why. Public means in the site as last built (its level "quotes";
+ * "catalogue" and "none" show no quotes' words); a quote tagged or promoted since says it changes at the next build.
+ * Without quote-mcp's answer, or for a quote it doesn't have, neither is shown.
  */
 
 interface Anchor { quote_id: number; item_key: string; attachment_key: string; start_page: number; page_label: string | null; end_page_label: string | null; section: string | null; text: string; status: string; updated_at: string }
@@ -16,14 +18,16 @@ interface Anchor { quote_id: number; item_key: string; attachment_key: string; s
 const HELD: Record<HeldReason, string> = { tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked" };
 
 /** A quote's place on quote-mcp's public site: public, private (and why), or not known. */
-type Visibility = { kind: "public" } | { kind: "private"; why: string } | { kind: "unknown" };
+type Visibility = { kind: "public"; change?: string } | { kind: "private"; why: string } | { kind: "unknown" };
 
 function visibilityOf(pub: PublicFlags | null, id: number): Visibility {
   if (!pub) return { kind: "unknown" };
   if (pub.site !== "quotes") return { kind: "private", why: "the public site shows no quotes' words" };
   const q = pub.quotes.get(id);
   if (!q) return { kind: "unknown" };
-  return q.shown ? { kind: "public" } : { kind: "private", why: q.held ? HELD[q.held] ?? q.held : "held back" };
+  // shown is the built site; held is quote-mcp's reason now. When they disagree, the next build settles it.
+  if (q.shown) return q.held ? { kind: "public", change: `leaves at the next build: ${HELD[q.held] ?? q.held}` } : { kind: "public" };
+  return { kind: "private", why: q.held ? HELD[q.held] ?? q.held : "promoted: joins at the next build" };
 }
 
 const QUOTES_CSS = `
@@ -52,7 +56,7 @@ export function adminQuotes(s: Stores, c: AdminContext, params: URLSearchParams,
   const keep = (extra: Record<string, string>) => `/admin/quotes?${esc(new URLSearchParams({ ...(status ? { status } : {}), ...(vis ? { vis } : {}), ...(q ? { q } : {}), ...extra }).toString())}`;
   const shownPublic = pub?.site === "quotes" ? all.filter((a) => visibilityOf(pub, a.quote_id).kind === "public").length : 0;
   const publicNote = !pub ? "Whether each is on the public site: quote-mcp didn't say."
-    : pub.site !== "quotes" ? "quote-mcp's public site shows no quotes' words."
+    : pub.site !== "quotes" ? (pub.builtAt ? "quote-mcp's public site shows no quotes' words." : "quote-mcp's public site isn't built yet.")
       : `${num(shownPublic)} on quote-mcp's public site (shaded)${pub.builtAt ? `, as of its last build, ${esc(pub.builtAt.slice(0, 10))}` : ""}.`;
   const pager = () => (pages > 1 ? ` Page ${num(at)} of ${num(pages)}:${at > 1 ? ` <a href="${keep({ ...(paper ? { paper } : {}), page: String(at - 1) })}">earlier</a>` : ""}${at < pages ? ` <a href="${keep({ ...(paper ? { paper } : {}), page: String(at + 1) })}">later</a>` : ""}` : "");
   const body = `<h1>Quotes</h1><p class="sub">${num(all.length)} quotes from quote-mcp anchored in ${num(papers)} papers; ${num(orphaned)} orphaned (their words aren't in the paper's PDF any more). ${publicNote}
@@ -68,7 +72,7 @@ ${list.length ? `<p class="note">${list.length > PER_PAGE ? `${num((at - 1) * PE
     const section = a.section && item?.title && a.section.startsWith(`${item.title} › `) ? a.section.slice(item.title.length + 3) : a.section;
     const pages = a.page_label ? `p. ${esc(a.page_label)}${a.end_page_label && a.end_page_label !== a.page_label ? `–${esc(a.end_page_label)}` : ""}` : "";
     const v = visibilityOf(pub, a.quote_id);
-    const where = !pub ? "" : v.kind === "public" ? '<div class="note">public</div>' : v.kind === "private" ? `<div class="note">private · ${esc(v.why)}</div>` : '<div class="note">public? not known</div>';
+    const where = !pub ? "" : v.kind === "public" ? `<div class="note">public${v.change ? ` · ${esc(v.change)}` : ""}</div>` : v.kind === "private" ? `<div class="note">private · ${esc(v.why)}</div>` : '<div class="note">public? not known</div>';
     return `<tr${v.kind === "public" ? ' class="public"' : ""}><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
 <td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}">${item ? paperName({ key: a.item_key, citekey: item.citekey, title: item.title }) : `<span class="note">not in the index (${esc(a.item_key)})</span>`}</a><div class="note">${esc(item?.title ?? "")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
 <td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”
