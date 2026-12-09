@@ -120,11 +120,13 @@ describe("quotes and history", () => {
     expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "catalogue" })).not.toContain('class="public"');
     expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "none", builtAt: null })).toContain("isn't built yet");
     // Changed since the last build: the built site says one thing, quote-mcp's reason now another.
-    const since = { ...pub, quotes: new Map([[7, { shown: true, held: "tagged" as const }], [8, { shown: false, held: null }]]) };
+    const since = { ...pub, quotes: new Map([[7, { shown: true, held: "tagged" as const }], [8, { shown: false, held: null, promoted: true }]]) };
     const changed = adminQuotes(s, c, new URLSearchParams(), since);
     expect(changed).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
     expect(changed).toContain("public · leaves at the next build: tagged private");
     expect(changed).toContain("private · promoted: joins at the next build");
+    // Not promoted but no longer held (its private tag taken off, say): it joins at the next build all the same.
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: null }]]) })).toContain("private · joins at the next build");
     const note = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: "note" as const }]]) });
     expect(note).toContain("private · a note: the site doesn&#39;t share notes");
     const promoted = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[7, { shown: true, held: null, promoted: true }]]) });

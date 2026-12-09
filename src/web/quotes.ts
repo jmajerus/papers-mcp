@@ -29,7 +29,7 @@ function visibilityOf(pub: PublicFlags | null, id: number): Visibility {
   // shown is the built site; held is quote-mcp's reason now. When they disagree, the next build settles it.
   // A promoted quote says so: a person's decision over the rules, which quote-mcp's admin can take back.
   if (q.shown) return q.held ? { kind: "public", change: `leaves at the next build: ${HELD[q.held] ?? q.held}` } : { kind: "public", ...(q.promoted ? { change: "promoted" } : {}) };
-  return { kind: "private", why: q.held ? HELD[q.held] ?? q.held : "promoted: joins at the next build" };
+  return { kind: "private", why: q.held ? HELD[q.held] ?? q.held : q.promoted ? "promoted: joins at the next build" : "joins at the next build" };
 }
 
 const QUOTES_CSS = `
