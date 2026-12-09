@@ -125,6 +125,8 @@ describe("quotes and history", () => {
     expect(changed).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
     expect(changed).toContain("public · leaves at the next build: tagged private");
     expect(changed).toContain("private · promoted: joins at the next build");
+    const note = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: "note" as const }]]) });
+    expect(note).toContain("private · a note: the site doesn&#39;t share notes");
   });
 
   it("asks quote-mcp for the public decision, and gives up quietly without it", async () => {

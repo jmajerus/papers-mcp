@@ -15,7 +15,8 @@ import { esc, num, paperName } from "./layout.js";
 
 interface Anchor { quote_id: number; item_key: string; attachment_key: string; start_page: number; page_label: string | null; end_page_label: string | null; section: string | null; text: string; status: string; updated_at: string }
 
-const HELD: Record<HeldReason, string> = { tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked" };
+const HELD: Record<HeldReason, string> = { tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked",
+  note: "a note: the site doesn't share notes", unparsed: "the import couldn't read it" };
 
 /** A quote's place on quote-mcp's public site: public, private (and why), or not known. */
 type Visibility = { kind: "public"; change?: string } | { kind: "private"; why: string } | { kind: "unknown" };

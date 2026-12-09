@@ -72,8 +72,11 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
 }
 
-/** Why quote-mcp's public site leaves a quote out: tagged private, saved by an agent, part of a sentence nobody chose, or not yet checked. */
-export type HeldReason = "tagged" | "agent" | "fragment" | "unchecked";
+/**
+ * Why quote-mcp's public site leaves a record out: tagged private, saved by an agent, part of a sentence nobody chose,
+ * not yet checked, a note while the site shares none, or a quote its import couldn't read.
+ */
+export type HeldReason = "tagged" | "agent" | "fragment" | "unchecked" | "note" | "unparsed";
 
 /** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
 export interface PublicFlags { site: string; builtAt: string | null; quotes: Map<number, { shown: boolean; held: HeldReason | null }> }
