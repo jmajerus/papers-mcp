@@ -35,13 +35,15 @@ Quotes are saved from the Reader or with quote-mcp's add_quote, and edited in qu
 <select name="status" aria-label="State">${option("", "Every quote", !status)}${option("orphaned", "Orphaned", status === "orphaned")}${option("verified", "Found in the PDF", status === "verified")}</select>
 ${paper ? `<input type="hidden" name="paper" value="${esc(paper)}">` : ""}<button>Show</button>${paper ? ` <a href="${keep({})}">Every paper</a>` : ""}</form>
 ${list.length ? `<p class="note">${list.length > PER_PAGE ? `${num((at - 1) * PER_PAGE + 1)}–${num((at - 1) * PER_PAGE + shown.length)} of ` : ""}${num(list.length)} shown.${pager()}</p>
-<div class="scroll"><table><thead><tr><th>Quote</th><th>Paper</th><th>Page</th><th>Words</th><th>State</th></tr></thead><tbody>${shown.map((a) => {
+<div class="scroll"><table><thead><tr><th>Quote</th><th>Paper</th><th>Words</th><th>State</th></tr></thead><tbody>${shown.map((a) => {
     const item = items.get(a.item_key);
+    // The section's path without the paper's own title at its head: the Paper column shows that already.
+    const section = a.section && item?.title && a.section.startsWith(`${item.title} › `) ? a.section.slice(item.title.length + 3) : a.section;
     const pages = a.page_label ? `p. ${esc(a.page_label)}${a.end_page_label && a.end_page_label !== a.page_label ? `–${esc(a.end_page_label)}` : ""}` : "";
     return `<tr><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
 <td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}">${item ? paperName({ key: a.item_key, citekey: item.citekey, title: item.title }) : `<span class="note">not in the index (${esc(a.item_key)})</span>`}</a><div class="note">${esc(item?.title ?? "")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
-<td style="white-space:nowrap"><a href="/admin/papers/${esc(encodeURIComponent(a.attachment_key))}/read?page=${a.start_page + 1}">${pages || `file p. ${a.start_page + 1}`}</a>${a.section ? `<div class="note">${esc(a.section)}</div>` : ""}</td>
-<td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”</td>
+<td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”
+<div class="note"><a href="/admin/papers/${esc(encodeURIComponent(a.attachment_key))}/read?page=${a.start_page + 1}">${pages || `file p. ${a.start_page + 1}`}</a>${section ? ` · ${esc(section)}` : ""}</div></td>
 <td>${a.status === "orphaned" ? '<span class="badge bad">orphaned</span>' : '<span class="badge good">found</span>'}<div class="note">${esc(a.updated_at.slice(0, 10))}</div></td></tr>`;
   }).join("")}</tbody></table></div>${pages > 1 ? `<p class="note">${pager()}</p>` : ""}` : '<p class="empty">No quotes match.</p>'}`;
   return page(c, "Quotes", "/admin/quotes", body);

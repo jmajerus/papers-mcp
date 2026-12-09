@@ -102,6 +102,14 @@ describe("quotes and history", () => {
     expect(html.indexOf('href="/admin/quotes/8"')).toBeLessThan(html.indexOf('href="/admin/quotes/7"'));
     expect(html).toContain("/admin/papers/PA1/read?page=2");
     expect(adminQuotes(s, c, new URLSearchParams({ status: "verified" }))).not.toContain('href="/admin/quotes/8"');
+    // The page and section sit under the quote; the section drops the paper's title, which the Paper column shows.
+    s.data.prepare(`INSERT INTO anchors (quote_id, library, item_key, attachment_key, start_page, start_offset, end_page, end_offset, page_label, section, prefix, suffix, text, status, created_at, updated_at)
+      VALUES (9, 'users/1', 'A1', 'PA1', 2, 0, 2, 10, '349', 'Work and Meaning › Results', '', '', 'meaning again', 'verified', ?, ?)`).run(today, today);
+    const withSection = adminQuotes(s, c, new URLSearchParams({ q: "meaning again" }));
+    expect(withSection).toMatch(/“meaning again”\s*<div class="note"><a href="\/admin\/papers\/PA1\/read\?page=3">p\. 349<\/a> · Results<\/div>/);
+    expect(withSection).not.toContain("Work and Meaning › Results");
+    expect(withSection).not.toContain("<th>Page</th>");
+    s.data.prepare("DELETE FROM anchors WHERE quote_id = 9").run();
   });
 
   it("shows what changed, by kind", () => {
