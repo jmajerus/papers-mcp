@@ -71,3 +71,34 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
   if (r.status === 502 || r.status === 503) throw new QuoteMcpError("quote-mcp couldn't check the passage against this paper.");
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
 }
+
+/** Why quote-mcp's public site leaves a quote out: tagged private, saved by an agent, part of a sentence nobody chose, or not yet checked. */
+export type HeldReason = "tagged" | "agent" | "fragment" | "unchecked";
+
+/** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
+export interface PublicFlags { site: string; builtAt: string | null; quotes: Map<number, { shown: boolean; held: HeldReason | null }> }
+
+/**
+ * quote-mcp's public decision for these quotes (POST /api/papers/public), asked on every read so it is never a stale copy.
+ * Null when quote-mcp can't say: not set up, unreachable within 2 seconds, or without that route yet. A page then
+ * shows the quotes without it rather than wait.
+ */
+export async function publicFlags(base: string, ids: number[]): Promise<PublicFlags | null> {
+  try {
+    const res = await fetch(`${base}/api/papers/public`, {
+      method: "POST", signal: AbortSignal.timeout(2_000), headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
+    });
+    if (res.status !== 200) return null;
+    const b = (await res.json()) as { site?: unknown; site_built_at?: unknown; quotes?: unknown };
+    if (typeof b.site !== "string" || !Array.isArray(b.quotes)) return null;
+    const quotes = new Map<number, { shown: boolean; held: HeldReason | null }>();
+    for (const q of b.quotes as { quote_id?: unknown; shown?: unknown; held?: unknown }[]) {
+      if (Number.isSafeInteger(q.quote_id) && typeof q.shown === "boolean") {
+        quotes.set(q.quote_id as number, { shown: q.shown, held: typeof q.held === "string" ? (q.held as HeldReason) : null });
+      }
+    }
+    return { site: b.site, builtAt: typeof b.site_built_at === "string" ? b.site_built_at : null, quotes };
+  } catch {
+    return null;
+  }
+}
