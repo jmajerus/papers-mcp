@@ -1,4 +1,4 @@
-import type { ReaderQuote } from "@jmajerus/reader";
+import type { PublicSite, QuotePublic, ReaderQuote } from "@jmajerus/reader";
 import type { Stores } from "./papers.js";
 
 /**
@@ -7,7 +7,7 @@ import type { Stores } from "./papers.js";
  * routes, so this server calls them for the page, as corpus-mcp does for books.
  */
 
-interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string }
+interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic }
 
 interface LocalAnchor { quote_id: number; attachment_key: string; start_page: number; start_offset: number; end_page: number; end_offset: number }
 
@@ -34,7 +34,7 @@ const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/
  * tags. A quote whose anchor is orphaned, or on another of the paper's PDFs, isn't highlighted. tags are those
  * on all the paper's quotes, for the save bar's suggestions.
  */
-export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[] }> {
+export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[]; site?: PublicSite }> {
   const r = await call(base, "GET", `/api/papers/quotes?item=${encodeURIComponent(work(s, itemKey))}`);
   if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this paper's quotes.`);
   const all = r.body.quotes as QuoteMcpQuote[];
@@ -45,10 +45,14 @@ export async function readerQuotes(s: Stores, base: string, itemKey: string, att
     if (!a || a.attachment_key !== attachment || a.start_page > to || a.end_page < from || q.flags.includes("anchor_lost")) continue;
     quotes.push({
       id: q.id, start_page: a.start_page + 1, start_offset: a.start_offset, end_page: a.end_page + 1, end_offset: a.end_offset,
-      comment: q.comment, tags: q.tags, flags: q.flags,
+      comment: q.comment, tags: q.tags, flags: q.flags, ...(q.public ? { public: q.public } : {}),
     });
   }
-  return { quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)) };
+  const site = r.body.public_site;
+  return {
+    quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)),
+    ...(site === "quotes" || site === "catalogue" || site === "none" ? { site } : {}),
+  };
 }
 
 export interface ReaderSave { text: string; page?: number; comment?: string; tags?: string[]; request_id?: string }
@@ -70,4 +74,52 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
   }
   if (r.status === 502 || r.status === 503) throw new QuoteMcpError("quote-mcp couldn't check the passage against this paper.");
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
+}
+
+/** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
+export interface PublicFlags { site: PublicSite; builtAt: string | null; quotes: Map<number, QuotePublic> }
+
+/** quote-mcp takes at most 50,000 ids (and 1 MB) a request; papers-mcp asks for 10,000 at a time. */
+const PUBLIC_BATCH = 10_000;
+
+/**
+ * quote-mcp's public decision for these quotes (POST /api/papers/public), asked on every read so it is never a stale copy.
+ * Asked in batches, together within 2 seconds. Null when quote-mcp can't say for all of them: not set up, unreachable,
+ * without that route yet, or refusing a batch. A page then shows the quotes without it rather than wait.
+ */
+export async function publicFlags(base: string, ids: number[]): Promise<PublicFlags | null> {
+  const signal = AbortSignal.timeout(2_000);
+  const batches: number[][] = [];
+  for (let i = 0; i < ids.length; i += PUBLIC_BATCH) batches.push(ids.slice(i, i + PUBLIC_BATCH));
+  const answers = await Promise.all((batches.length ? batches : [[]]).map((batch) => publicBatch(base, batch, signal)));
+  if (answers.some((a) => !a)) return null;
+  const [first, ...rest] = answers as PublicFlags[];
+  for (const a of rest) for (const [id, q] of a.quotes) first.quotes.set(id, q);
+  return first;
+}
+
+async function publicBatch(base: string, ids: number[], signal: AbortSignal): Promise<PublicFlags | null> {
+  try {
+    const res = await fetch(`${base}/api/papers/public`, {
+      method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
+    });
+    if (res.status !== 200) {
+      // Let the connection go: an unread body holds its socket until the stream is collected.
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const b = (await res.json()) as { site?: unknown; site_built_at?: unknown; quotes?: unknown };
+    if ((b.site !== "quotes" && b.site !== "catalogue" && b.site !== "none") || !Array.isArray(b.quotes)) return null;
+    const quotes = new Map<number, QuotePublic>();
+    for (const q of b.quotes as { quote_id?: unknown; shown?: unknown; held?: unknown; promoted?: unknown }[]) {
+      if (Number.isSafeInteger(q.quote_id) && typeof q.shown === "boolean") {
+        quotes.set(q.quote_id as number, {
+          shown: q.shown, held: typeof q.held === "string" ? q.held : null, ...(q.promoted === true ? { promoted: true } : {}),
+        });
+      }
+    }
+    return { site: b.site, builtAt: typeof b.site_built_at === "string" ? b.site_built_at : null, quotes };
+  } catch {
+    return null;
+  }
 }

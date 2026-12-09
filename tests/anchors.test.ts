@@ -210,8 +210,8 @@ describe("the Reader's quotes, through quote-mcp", () => {
     const server = createServer(async (req, res) => {
       const send = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       if (req.method === "GET" && req.url === `/api/papers/quotes?item=${encodeURIComponent(`zotero:${LIB}/AAAA1111`)}`) {
-        return send(200, { item: { library: LIB, key: "AAAA1111" }, quotes: [
-          { id: 1, comment: "on page one", tags: ["work"], flags: [], admin_path: "/admin/quotes/1" },
+        return send(200, { item: { library: LIB, key: "AAAA1111" }, public_site: "quotes", public_site_built_at: "2026-12-09T09:19:52Z", quotes: [
+          { id: 1, comment: "on page one", tags: ["work"], flags: [], admin_path: "/admin/quotes/1", public: { shown: true, held: null, promoted: true } },
           { id: 2, comment: null, tags: ["ligatures"], flags: [], admin_path: "/admin/quotes/2" },
           { id: 3, comment: null, tags: [], flags: [], admin_path: "/admin/quotes/3" },
         ] });
@@ -242,10 +242,13 @@ describe("the Reader's quotes, through quote-mcp", () => {
     storeAnchor(s, { quote_id: 2, anchor: anchorOf("doe2021work", "it was different after all") });
     // Quote 3 has no anchor here, so it isn't highlighted.
     const one = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=1")))!;
-    expect(one.quotes).toEqual([{ id: 1, start_page: 1, start_offset: anchorOf().start_offset, end_page: 1, end_offset: anchorOf().end_offset, comment: "on page one", tags: ["work"], flags: [] }]);
+    // Each quote's place on the public site, and the site's level, pass through for the Reader to label and outline.
+    expect(one.quotes).toEqual([{ id: 1, start_page: 1, start_offset: anchorOf().start_offset, end_page: 1, end_offset: anchorOf().end_offset, comment: "on page one", tags: ["work"], flags: [], public: { shown: true, held: null, promoted: true } }]);
+    expect(one.public_site).toBe("quotes");
     expect(one.quote_tags).toEqual(["ligatures", "work"]);
     const both = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=2")))!;
     expect(both.quotes.map((q) => q.id)).toEqual([1, 2]);
+    expect(both.quotes[1]).not.toHaveProperty("public");
   });
 
   it("saves a selection as the person signed in, from the Reader only", async () => {

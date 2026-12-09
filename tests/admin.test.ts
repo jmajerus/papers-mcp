@@ -10,6 +10,8 @@ import { adminPapers } from "../src/web/admin.js";
 import { adminChanges, adminSyncLog } from "../src/web/history.js";
 import { adminCitekeys, adminCollections, adminHealth, adminJournals } from "../src/web/library.js";
 import { adminQuotes } from "../src/web/quotes.js";
+import { publicFlags } from "../src/quoteMcp.js";
+import { createServer } from "node:http";
 
 /** The admin's tabs: journals, collections, citekeys, library health, quotes, changes, the sync log, and about. */
 
@@ -97,6 +99,81 @@ describe("the library", () => {
 });
 
 describe("quotes and history", () => {
+  it("shades the quotes quote-mcp's public site shows, says why the others aren't, and filters by it", () => {
+    const pub = { site: "quotes" as const, builtAt: "2026-12-09T10:00:00Z", quotes: new Map([[7, { shown: true, held: null }], [8, { shown: false, held: "agent" as const }]]) };
+    const html = adminQuotes(s, c, new URLSearchParams(), pub);
+    expect(html).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
+    expect(html).not.toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/8">/);
+    expect(html).toContain("private · saved by an agent");
+    expect(html).toContain("1 on quote-mcp's public site (shaded)");
+    expect(html).toContain("as of its last build, 2026-12-09");
+    const onlyPublic = adminQuotes(s, c, new URLSearchParams({ vis: "public" }), pub);
+    expect(onlyPublic).toContain('href="/admin/quotes/7"');
+    expect(onlyPublic).not.toContain('href="/admin/quotes/8"');
+    // Without quote-mcp's answer nothing is shaded or called public, and the filter isn't offered.
+    const none = adminQuotes(s, c, new URLSearchParams({ vis: "public" }), null);
+    expect(none).not.toContain('class="public"');
+    expect(none).toContain('href="/admin/quotes/8"');
+    expect(none).not.toContain('name="vis"');
+    expect(none).toContain("quote-mcp didn't say");
+    // A site that shows no quotes' words makes none public.
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "catalogue" as const })).not.toContain('class="public"');
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "none" as const, builtAt: null })).toContain("isn't built yet");
+    // Changed since the last build: the built site says one thing, quote-mcp's reason now another.
+    const since = { ...pub, quotes: new Map([[7, { shown: true, held: "tagged" as const }], [8, { shown: false, held: null, promoted: true }]]) };
+    const changed = adminQuotes(s, c, new URLSearchParams(), since);
+    expect(changed).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
+    expect(changed).toContain("public · leaves at the next build: tagged private");
+    expect(changed).toContain("private · promoted: joins at the next build");
+    // Not promoted but no longer held (its private tag taken off, say): it joins at the next build all the same.
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: null }]]) })).toContain("private · joins at the next build");
+    const note = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[8, { shown: false, held: "note" as const }]]) });
+    expect(note).toContain("private · a note: the site doesn&#39;t share notes");
+    const promoted = adminQuotes(s, c, new URLSearchParams(), { ...pub, quotes: new Map([[7, { shown: true, held: null, promoted: true }]]) });
+    expect(promoted).toContain("public · promoted");
+  });
+
+  it("asks quote-mcp for the public decision, and gives up quietly without it", async () => {
+    let asked: unknown = null;
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        if (req.url !== "/api/papers/public") return void res.writeHead(404).end();
+        asked = JSON.parse(body);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ site: "quotes", site_built_at: "2026-12-09T10:00:00Z", quotes: [{ quote_id: 7, shown: true, held: null }, { quote_id: 8, shown: false, held: "tagged" }, { quote_id: 9, shown: true, held: null, promoted: true }, { quote_id: "x" }] }));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const pub = await publicFlags(base, [7, 8]);
+    expect(asked).toEqual({ ids: [7, 8] });
+    expect(pub?.site).toBe("quotes");
+    expect(pub?.builtAt).toBe("2026-12-09T10:00:00Z");
+    expect([...pub!.quotes.entries()]).toEqual([[7, { shown: true, held: null }], [8, { shown: false, held: "tagged" }], [9, { shown: true, held: null, promoted: true }]]);
+    // A long list goes in batches (quote-mcp takes at most 50,000 a request), and the answers are merged.
+    let batches = 0;
+    const many = Array.from({ length: 25_000 }, (_, i) => i + 1);
+    const big = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        batches++;
+        const { ids } = JSON.parse(body) as { ids: number[] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ site: "quotes", site_built_at: null, quotes: ids.map((id) => ({ quote_id: id, shown: id % 2 === 0, held: null })) }));
+      });
+    });
+    servers.push(big);
+    await new Promise<void>((r) => big.listen(0, "127.0.0.1", r));
+    const merged = await publicFlags(`http://127.0.0.1:${(big.address() as AddressInfo).port}`, many);
+    expect(batches).toBe(3);
+    expect(merged?.quotes.size).toBe(25_000);
+    expect(merged?.quotes.get(24_000)).toEqual({ shown: true, held: null });
+    expect(await publicFlags(`${base}/nowhere`, [7])).toBeNull();
+    expect(await publicFlags("http://127.0.0.1:9", [7])).toBeNull();
+  });
+
   it("lists quotes, orphaned first, each opening the Reader at its page", () => {
     const html = adminQuotes(s, c, new URLSearchParams());
     expect(html.indexOf('href="/admin/quotes/8"')).toBeLessThan(html.indexOf('href="/admin/quotes/7"'));

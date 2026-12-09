@@ -22,7 +22,7 @@ import { adminQuotes } from "./web/quotes.js";
 import { INTAKE_CSP_SCRIPT, calibreAction, uploadAction } from "./web/intakeForms.js";
 import { FAVICON } from "./web/layout.js";
 import { ZoteroMcpError } from "./zoteroMcp.js";
-import { QuoteMcpError, saveReaderQuote } from "./quoteMcp.js";
+import { QuoteMcpError, publicFlags, saveReaderQuote } from "./quoteMcp.js";
 import { READER_CSP, adminPaper, readerPage, readerPages, readerTarget } from "./web/reading.js";
 import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
 
@@ -45,6 +45,7 @@ import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
  *   POST /admin/papers/<pdf>/quotes  the Reader's save, to quote-mcp (src/quoteMcp.ts)
+ *   (/admin/quotes asks quote-mcp's POST /api/papers/public which quotes its public site shows, on each view)
  *   GET /admin/quotes/<id>      redirects to the quote in quote-mcp's admin
  * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
  */
@@ -397,7 +398,11 @@ async function adminHtml(s: Stores, url: URL, who: { who?: string }): Promise<Ad
   if (path === "/admin/collections") return { html: adminCollections(s, c) };
   if (path === "/admin/citekeys") return { html: adminCitekeys(s, c, recall(url.searchParams.get("done")).citekeys ?? null) };
   if (path === "/admin/health") return { html: adminHealth(s, c) };
-  if (path === "/admin/quotes") return { html: adminQuotes(s, c, url.searchParams) };
+  if (path === "/admin/quotes") {
+    const ids = s.data.prepare("SELECT quote_id FROM anchors").pluck().all() as number[];
+    const pub = s.config.quoteMcpUrl && ids.length ? await publicFlags(s.config.quoteMcpUrl, ids) : null;
+    return { html: adminQuotes(s, c, url.searchParams, pub) };
+  }
   if (path === "/admin/changes") return { html: adminChanges(s, c, url.searchParams) };
   if (path === "/admin/sync") return { html: adminSyncLog(s, c, url.searchParams) };
   if (path === "/admin/about") return { html: await adminAbout(s, c, health(s).deployed) };
