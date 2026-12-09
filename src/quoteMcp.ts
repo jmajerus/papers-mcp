@@ -94,7 +94,11 @@ export async function publicFlags(base: string, ids: number[]): Promise<PublicFl
     const res = await fetch(`${base}/api/papers/public`, {
       method: "POST", signal: AbortSignal.timeout(2_000), headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
     });
-    if (res.status !== 200) return null;
+    if (res.status !== 200) {
+      // Let the connection go: an unread body holds its socket until the stream is collected.
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const b = (await res.json()) as { site?: unknown; site_built_at?: unknown; quotes?: unknown };
     if (typeof b.site !== "string" || !Array.isArray(b.quotes)) return null;
     const quotes = new Map<number, PublicFlag>();
