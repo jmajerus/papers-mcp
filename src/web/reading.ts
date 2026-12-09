@@ -157,8 +157,8 @@ export async function readerPages(s: Stores, id: string, params: URLSearchParams
 async function quotesFor(s: Stores, item: string, attachment: string, from: number, to: number) {
   if (!s.config.quoteMcpUrl) return { quotes: [], quote_tags: [], quotes_error: "quote-mcp isn't set up here (PAPERS_QUOTE_MCP_URL)." };
   try {
-    const { quotes, tags } = await readerQuotes(s, s.config.quoteMcpUrl, item, attachment, from, to);
-    return { quotes, quote_tags: tags };
+    const { quotes, tags, site } = await readerQuotes(s, s.config.quoteMcpUrl, item, attachment, from, to);
+    return { quotes, quote_tags: tags, ...(site ? { public_site: site } : {}) };
   } catch (error) {
     if (error instanceof QuoteMcpError) return { quotes: [], quote_tags: [], quotes_error: error.message };
     throw error;

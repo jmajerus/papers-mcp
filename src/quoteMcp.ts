@@ -1,4 +1,4 @@
-import type { ReaderQuote } from "@jmajerus/reader";
+import type { PublicSite, QuotePublic, ReaderQuote } from "@jmajerus/reader";
 import type { Stores } from "./papers.js";
 
 /**
@@ -7,7 +7,7 @@ import type { Stores } from "./papers.js";
  * routes, so this server calls them for the page, as corpus-mcp does for books.
  */
 
-interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string }
+interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic }
 
 interface LocalAnchor { quote_id: number; attachment_key: string; start_page: number; start_offset: number; end_page: number; end_offset: number }
 
@@ -34,7 +34,7 @@ const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/
  * tags. A quote whose anchor is orphaned, or on another of the paper's PDFs, isn't highlighted. tags are those
  * on all the paper's quotes, for the save bar's suggestions.
  */
-export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[] }> {
+export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[]; site?: PublicSite }> {
   const r = await call(base, "GET", `/api/papers/quotes?item=${encodeURIComponent(work(s, itemKey))}`);
   if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this paper's quotes.`);
   const all = r.body.quotes as QuoteMcpQuote[];
@@ -45,10 +45,14 @@ export async function readerQuotes(s: Stores, base: string, itemKey: string, att
     if (!a || a.attachment_key !== attachment || a.start_page > to || a.end_page < from || q.flags.includes("anchor_lost")) continue;
     quotes.push({
       id: q.id, start_page: a.start_page + 1, start_offset: a.start_offset, end_page: a.end_page + 1, end_offset: a.end_offset,
-      comment: q.comment, tags: q.tags, flags: q.flags,
+      comment: q.comment, tags: q.tags, flags: q.flags, ...(q.public ? { public: q.public } : {}),
     });
   }
-  return { quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)) };
+  const site = r.body.public_site;
+  return {
+    quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)),
+    ...(site === "quotes" || site === "catalogue" || site === "none" ? { site } : {}),
+  };
 }
 
 export interface ReaderSave { text: string; page?: number; comment?: string; tags?: string[]; request_id?: string }
@@ -72,17 +76,8 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
   throw new QuoteMcpError(`quote-mcp answered ${r.status}${typeof b.error === "string" ? ` (${b.error})` : ""}.`);
 }
 
-/**
- * Why quote-mcp's public site leaves a record out: tagged private, saved by an agent, part of a sentence nobody chose,
- * not yet checked, a note while the site shares none, or a quote its import couldn't read.
- */
-export type HeldReason = "tagged" | "agent" | "fragment" | "unchecked" | "note" | "unparsed";
-
 /** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
-export interface PublicFlags { site: string; builtAt: string | null; quotes: Map<number, PublicFlag> }
-
-/** One quote's place: shown on the site as last built; held, quote-mcp's reason now; promoted, a person's decision over the rules. */
-export interface PublicFlag { shown: boolean; held: HeldReason | null; promoted?: boolean }
+export interface PublicFlags { site: PublicSite; builtAt: string | null; quotes: Map<number, QuotePublic> }
 
 /**
  * quote-mcp's public decision for these quotes (POST /api/papers/public), asked on every read so it is never a stale copy.
@@ -100,12 +95,12 @@ export async function publicFlags(base: string, ids: number[]): Promise<PublicFl
       return null;
     }
     const b = (await res.json()) as { site?: unknown; site_built_at?: unknown; quotes?: unknown };
-    if (typeof b.site !== "string" || !Array.isArray(b.quotes)) return null;
-    const quotes = new Map<number, PublicFlag>();
+    if ((b.site !== "quotes" && b.site !== "catalogue" && b.site !== "none") || !Array.isArray(b.quotes)) return null;
+    const quotes = new Map<number, QuotePublic>();
     for (const q of b.quotes as { quote_id?: unknown; shown?: unknown; held?: unknown; promoted?: unknown }[]) {
       if (Number.isSafeInteger(q.quote_id) && typeof q.shown === "boolean") {
         quotes.set(q.quote_id as number, {
-          shown: q.shown, held: typeof q.held === "string" ? (q.held as HeldReason) : null, ...(q.promoted === true ? { promoted: true } : {}),
+          shown: q.shown, held: typeof q.held === "string" ? q.held : null, ...(q.promoted === true ? { promoted: true } : {}),
         });
       }
     }

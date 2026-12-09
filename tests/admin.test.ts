@@ -100,7 +100,7 @@ describe("the library", () => {
 
 describe("quotes and history", () => {
   it("shades the quotes quote-mcp's public site shows, says why the others aren't, and filters by it", () => {
-    const pub = { site: "quotes", builtAt: "2026-12-09T10:00:00Z", quotes: new Map([[7, { shown: true, held: null }], [8, { shown: false, held: "agent" as const }]]) };
+    const pub = { site: "quotes" as const, builtAt: "2026-12-09T10:00:00Z", quotes: new Map([[7, { shown: true, held: null }], [8, { shown: false, held: "agent" as const }]]) };
     const html = adminQuotes(s, c, new URLSearchParams(), pub);
     expect(html).toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/7">/);
     expect(html).not.toMatch(/<tr class="public"><td><a href="\/admin\/quotes\/8">/);
@@ -117,8 +117,8 @@ describe("quotes and history", () => {
     expect(none).not.toContain('name="vis"');
     expect(none).toContain("quote-mcp didn't say");
     // A site that shows no quotes' words makes none public.
-    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "catalogue" })).not.toContain('class="public"');
-    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "none", builtAt: null })).toContain("isn't built yet");
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "catalogue" as const })).not.toContain('class="public"');
+    expect(adminQuotes(s, c, new URLSearchParams(), { ...pub, site: "none" as const, builtAt: null })).toContain("isn't built yet");
     // Changed since the last build: the built site says one thing, quote-mcp's reason now another.
     const since = { ...pub, quotes: new Map([[7, { shown: true, held: "tagged" as const }], [8, { shown: false, held: null, promoted: true }]]) };
     const changed = adminQuotes(s, c, new URLSearchParams(), since);

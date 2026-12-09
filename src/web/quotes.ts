@@ -1,5 +1,6 @@
 import type { Stores } from "../papers.js";
-import type { HeldReason, PublicFlags } from "../quoteMcp.js";
+import { PUBLIC_WORDS, publicLabel } from "@jmajerus/reader";
+import type { PublicFlags } from "../quoteMcp.js";
 import { type AdminContext, page } from "./admin.js";
 import { esc, num, paperName } from "./layout.js";
 
@@ -10,27 +11,17 @@ import { esc, num, paperName } from "./layout.js";
  * Whether quote-mcp's public site shows a quote is asked of quote-mcp on each view (pub): a public quote's row is
  * faintly shaded and says "public"; a held one says why. Public means in the site as last built (its level "quotes";
  * "catalogue" and "none" show no quotes' words); a quote tagged or promoted since says it changes at the next build.
+ * The words are @jmajerus/reader's publicLabel, which the Reader and quote-mcp's lists use too.
  * Without quote-mcp's answer, or for a quote it doesn't have, neither is shown.
  */
 
 interface Anchor { quote_id: number; item_key: string; attachment_key: string; start_page: number; page_label: string | null; end_page_label: string | null; section: string | null; text: string; status: string; updated_at: string }
 
-const HELD: Record<HeldReason, string> = { tagged: "tagged private", agent: "saved by an agent", fragment: "part of a sentence", unchecked: "not yet checked",
-  note: "a note: the site doesn't share notes", unparsed: "couldn't be read" };
-
-/** A quote's place on quote-mcp's public site: public, private (and why), or not known. */
-type Visibility = { kind: "public"; change?: string } | { kind: "private"; why: string } | { kind: "unknown" };
-
-function visibilityOf(pub: PublicFlags | null, id: number): Visibility {
-  if (!pub) return { kind: "unknown" };
-  if (pub.site !== "quotes") return { kind: "private", why: "the public site shows no quotes' words" };
-  const q = pub.quotes.get(id);
-  if (!q) return { kind: "unknown" };
-  // shown is the built site; held is quote-mcp's reason now. When they disagree, the next build settles it.
-  // A promoted quote says so: a person's decision over the rules, which quote-mcp's admin can take back.
-  if (q.shown) return q.held ? { kind: "public", change: `leaves at the next build: ${HELD[q.held] ?? q.held}` } : { kind: "public", ...(q.promoted ? { change: "promoted" } : {}) };
-  return { kind: "private", why: q.held ? HELD[q.held] ?? q.held : q.promoted ? "promoted: joins at the next build" : "joins at the next build" };
+/** A quote's place on quote-mcp's public site, in the suite's words (@jmajerus/reader's publicLabel); null with no answer at all. */
+function labelOf(pub: PublicFlags | null, id: number): { text: string; isPublic: boolean } | null {
+  return pub ? publicLabel(pub.quotes.get(id) ?? null, pub.site) : null;
 }
+const isPrivate = (l: { text: string } | null) => !!l && l.text.startsWith(`${PUBLIC_WORDS.private} `);
 
 const QUOTES_CSS = `
 :root { --public-bg: #f1f6fb; }
@@ -47,7 +38,7 @@ export function adminQuotes(s: Stores, c: AdminContext, params: URLSearchParams,
   const all = s.data.prepare(`SELECT quote_id, item_key, attachment_key, start_page, page_label, end_page_label, section, text, status, updated_at FROM anchors
     ORDER BY status = 'orphaned' DESC, updated_at DESC`).all() as Anchor[];
   const items = new Map((s.db.prepare("SELECT key, citekey, title, year, venue FROM items").all() as { key: string; citekey: string | null; title: string; year: number | null; venue: string | null }[]).map((i) => [i.key, i]));
-  const list = all.filter((a) => (!status || a.status === status) && (!paper || a.item_key === paper) && (!vis || visibilityOf(pub, a.quote_id).kind === vis)
+  const list = all.filter((a) => (!status || a.status === status) && (!paper || a.item_key === paper) && (!vis || (vis === "public" ? labelOf(pub, a.quote_id)?.isPublic : isPrivate(labelOf(pub, a.quote_id))))
     && (!q || a.text.toLowerCase().includes(q.toLowerCase()) || (items.get(a.item_key)?.title ?? "").toLowerCase().includes(q.toLowerCase())));
   const orphaned = all.filter((a) => a.status === "orphaned").length;
   const papers = new Set(all.map((a) => a.item_key)).size;
@@ -56,7 +47,7 @@ export function adminQuotes(s: Stores, c: AdminContext, params: URLSearchParams,
   const at = Math.min(pages, Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1));
   const shown = list.slice((at - 1) * PER_PAGE, at * PER_PAGE);
   const keep = (extra: Record<string, string>) => `/admin/quotes?${esc(new URLSearchParams({ ...(status ? { status } : {}), ...(vis ? { vis } : {}), ...(q ? { q } : {}), ...extra }).toString())}`;
-  const shownPublic = pub?.site === "quotes" ? all.filter((a) => visibilityOf(pub, a.quote_id).kind === "public").length : 0;
+  const shownPublic = pub?.site === "quotes" ? all.filter((a) => labelOf(pub, a.quote_id)?.isPublic).length : 0;
   const publicNote = !pub ? "Whether each is on the public site: quote-mcp didn't say."
     : pub.site !== "quotes" ? (pub.builtAt ? "quote-mcp's public site shows no quotes' words." : "quote-mcp's public site isn't built yet.")
       : `${num(shownPublic)} on quote-mcp's public site (shaded)${pub.builtAt ? `, as of its last build, ${esc(pub.builtAt.slice(0, 10))}` : ""}.`;
@@ -73,9 +64,9 @@ ${list.length ? `<p class="note">${list.length > PER_PAGE ? `${num((at - 1) * PE
     // The section's path without the paper's own title at its head: the Paper column shows that already.
     const section = a.section && item?.title && a.section.startsWith(`${item.title} › `) ? a.section.slice(item.title.length + 3) : a.section;
     const pages = a.page_label ? `p. ${esc(a.page_label)}${a.end_page_label && a.end_page_label !== a.page_label ? `–${esc(a.end_page_label)}` : ""}` : "";
-    const v = visibilityOf(pub, a.quote_id);
-    const where = !pub ? "" : v.kind === "public" ? `<div class="note">public${v.change ? ` · ${esc(v.change)}` : ""}</div>` : v.kind === "private" ? `<div class="note">private · ${esc(v.why)}</div>` : '<div class="note">public? not known</div>';
-    return `<tr${v.kind === "public" ? ' class="public"' : ""}><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
+    const label = labelOf(pub, a.quote_id);
+    const where = label ? `<div class="note">${esc(label.text)}</div>` : "";
+    return `<tr${label?.isPublic ? ' class="public"' : ""}><td><a href="/admin/quotes/${a.quote_id}">#${a.quote_id}</a></td>
 <td><a href="/admin/papers/${esc(encodeURIComponent(a.item_key))}">${item ? paperName({ key: a.item_key, citekey: item.citekey, title: item.title }) : `<span class="note">not in the index (${esc(a.item_key)})</span>`}</a><div class="note">${esc(item?.title ?? "")}</div><a class="note" href="${keep({ paper: a.item_key })}">its quotes</a></td>
 <td>“${esc(a.text.length > 400 ? `${a.text.slice(0, 400)}…` : a.text)}”
 <div class="note"><a href="/admin/papers/${esc(encodeURIComponent(a.attachment_key))}/read?page=${a.start_page + 1}">${pages || `file p. ${a.start_page + 1}`}</a>${section ? ` · ${esc(section)}` : ""}</div></td>
