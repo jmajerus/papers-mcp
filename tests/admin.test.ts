@@ -152,6 +152,24 @@ describe("quotes and history", () => {
     expect(pub?.site).toBe("quotes");
     expect(pub?.builtAt).toBe("2026-12-09T10:00:00Z");
     expect([...pub!.quotes.entries()]).toEqual([[7, { shown: true, held: null }], [8, { shown: false, held: "tagged" }], [9, { shown: true, held: null, promoted: true }]]);
+    // A long list goes in batches (quote-mcp takes at most 50,000 a request), and the answers are merged.
+    let batches = 0;
+    const many = Array.from({ length: 25_000 }, (_, i) => i + 1);
+    const big = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        batches++;
+        const { ids } = JSON.parse(body) as { ids: number[] };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ site: "quotes", site_built_at: null, quotes: ids.map((id) => ({ quote_id: id, shown: id % 2 === 0, held: null })) }));
+      });
+    });
+    servers.push(big);
+    await new Promise<void>((r) => big.listen(0, "127.0.0.1", r));
+    const merged = await publicFlags(`http://127.0.0.1:${(big.address() as AddressInfo).port}`, many);
+    expect(batches).toBe(3);
+    expect(merged?.quotes.size).toBe(25_000);
+    expect(merged?.quotes.get(24_000)).toEqual({ shown: true, held: null });
     expect(await publicFlags(`${base}/nowhere`, [7])).toBeNull();
     expect(await publicFlags("http://127.0.0.1:9", [7])).toBeNull();
   });

@@ -79,15 +79,29 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
 /** What quote-mcp's public site shows: its level ("quotes" shows their words), when it was last built, and each quote's decision. */
 export interface PublicFlags { site: PublicSite; builtAt: string | null; quotes: Map<number, QuotePublic> }
 
+/** quote-mcp takes at most 50,000 ids (and 1 MB) a request; papers-mcp asks for 10,000 at a time. */
+const PUBLIC_BATCH = 10_000;
+
 /**
  * quote-mcp's public decision for these quotes (POST /api/papers/public), asked on every read so it is never a stale copy.
- * Null when quote-mcp can't say: not set up, unreachable within 2 seconds, or without that route yet. A page then
- * shows the quotes without it rather than wait.
+ * Asked in batches, together within 2 seconds. Null when quote-mcp can't say for all of them: not set up, unreachable,
+ * without that route yet, or refusing a batch. A page then shows the quotes without it rather than wait.
  */
 export async function publicFlags(base: string, ids: number[]): Promise<PublicFlags | null> {
+  const signal = AbortSignal.timeout(2_000);
+  const batches: number[][] = [];
+  for (let i = 0; i < ids.length; i += PUBLIC_BATCH) batches.push(ids.slice(i, i + PUBLIC_BATCH));
+  const answers = await Promise.all((batches.length ? batches : [[]]).map((batch) => publicBatch(base, batch, signal)));
+  if (answers.some((a) => !a)) return null;
+  const [first, ...rest] = answers as PublicFlags[];
+  for (const a of rest) for (const [id, q] of a.quotes) first.quotes.set(id, q);
+  return first;
+}
+
+async function publicBatch(base: string, ids: number[], signal: AbortSignal): Promise<PublicFlags | null> {
   try {
     const res = await fetch(`${base}/api/papers/public`, {
-      method: "POST", signal: AbortSignal.timeout(2_000), headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
+      method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
     });
     if (res.status !== 200) {
       // Let the connection go: an unread body holds its socket until the stream is collected.
