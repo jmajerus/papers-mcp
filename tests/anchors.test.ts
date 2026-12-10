@@ -212,7 +212,7 @@ describe("the Reader's quotes, through quote-mcp", () => {
       if (req.method === "GET" && req.url === `/api/papers/quotes?item=${encodeURIComponent(`zotero:${LIB}/AAAA1111`)}`) {
         return send(200, { item: { library: LIB, key: "AAAA1111" }, public_site: "quotes", public_site_built_at: "2026-12-09T09:19:52Z", quotes: [
           { id: 1, comment: "on page one", tags: ["work"], flags: [], admin_path: "/admin/quotes/1", public: { shown: true, held: null, promoted: true } },
-          { id: 2, comment: null, tags: ["ligatures"], flags: [], admin_path: "/admin/quotes/2" },
+          { id: 2, comment: null, tags: ["ligatures"], flags: [], admin_path: "/admin/quotes/2", not_adjustable: "it has marks" },
           { id: 3, comment: null, tags: [], flags: [], admin_path: "/admin/quotes/3" },
         ] });
       }
@@ -223,6 +223,15 @@ describe("the Reader's quotes, through quote-mcp", () => {
         posted.push(body);
         if (body.text === "nowhere") return send(422, { error: "no-match", message: "Not in the paper.", closest: [{ file_page: 2, snippet: "…" }] });
         return send(201, { saved: true, quote: { id: 9 }, warnings: [] });
+      }
+      const adjust = /^\/api\/papers\/quotes\/(\d+)\/adjust$/.exec(req.url ?? "");
+      if (req.method === "POST" && adjust) {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        posted.push({ ...(JSON.parse(raw) as object), id: adjust[1] });
+        if (adjust[1] === "2") return send(422, { error: "not-adjustable", message: "It has marks." });
+        if (adjust[1] === "3") return send(502, { error: "corpus-unavailable" });
+        return send(200, { saved: true, adjusted: 1, quote: { id: 1 }, warnings: [] });
       }
       send(404, { error: "not found" });
     });
@@ -249,6 +258,26 @@ describe("the Reader's quotes, through quote-mcp", () => {
     const both = (await readerPages(s, "PAAAA1111", new URLSearchParams("start=1&count=2")))!;
     expect(both.quotes.map((q) => q.id)).toEqual([1, 2]);
     expect(both.quotes[1]).not.toHaveProperty("public");
+    // Why a quote's ends can't be moved passes through too.
+    expect(both.quotes.map((q) => q.not_adjustable)).toEqual([undefined, "it has marks"]);
+  });
+
+  it("moves a saved quote's ends as the person signed in, from the Reader only", async () => {
+    const server = await serveHttp(s, { host: "127.0.0.1", port: 0 });
+    servers.push(server);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const body = { text: "A closing", was: "A closing remark", at: { start_page: 2, start_offset: 0, end_page: 2, end_offset: 9 }, request_id: "a1" };
+    const adjust = (id: number, b: unknown = body, headers: Record<string, string> = { "sec-fetch-site": "same-origin", "content-type": "application/json" }) =>
+      fetch(`${base}/admin/papers/PAAAA1111/quotes/${id}`, { method: "POST", headers, body: JSON.stringify(b) });
+    expect(await (await adjust(1)).json()).toEqual({ saved: true, quote: { id: 1 }, warnings: [] });
+    expect(posted.at(-1)).toEqual({ ...body, id: "1", by: "LAN" });
+    expect(await (await adjust(2)).json()).toMatchObject({ saved: false, reason: "It has marks." });
+    const down = await adjust(3);
+    expect([down.status, await down.json()]).toEqual([502, expect.objectContaining({ error: expect.stringMatching(/couldn't check/) })]);
+    for (const b of [{}, { ...body, at: null }, { ...body, was: 1 }, { ...body, text: " " }]) expect((await adjust(1, b)).status).toBe(400);
+    expect((await adjust(1, body, { "sec-fetch-site": "cross-site", "content-type": "application/json" })).status).toBe(403);
+    expect((await fetch(`${base}/admin/papers/PAAAA1111/quotes/1`)).status).toBe(405);
+    expect((await fetch(`${base}/admin/papers/NOSUCH11/quotes/1`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify(body) })).status).toBe(404);
   });
 
   it("saves a selection as the person signed in, from the Reader only", async () => {

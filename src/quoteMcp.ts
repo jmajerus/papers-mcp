@@ -1,4 +1,4 @@
-import type { PublicSite, QuotePublic, ReaderQuote } from "@jmajerus/reader";
+import type { PublicSite, QuotePublic, ReaderAdjustRequest, ReaderQuote } from "@jmajerus/reader";
 import type { Stores } from "./papers.js";
 
 /**
@@ -7,7 +7,7 @@ import type { Stores } from "./papers.js";
  * routes, so this server calls them for the page, as corpus-mcp does for books.
  */
 
-interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic }
+interface QuoteMcpQuote { id: number; comment: string | null; tags: string[]; flags: string[]; admin_path: string; public?: QuotePublic; not_adjustable?: string | null }
 
 interface LocalAnchor { quote_id: number; attachment_key: string; start_page: number; start_offset: number; end_page: number; end_offset: number }
 
@@ -45,7 +45,7 @@ export async function readerQuotes(s: Stores, base: string, itemKey: string, att
     if (!a || a.attachment_key !== attachment || a.start_page > to || a.end_page < from || q.flags.includes("anchor_lost")) continue;
     quotes.push({
       id: q.id, start_page: a.start_page + 1, start_offset: a.start_offset, end_page: a.end_page + 1, end_offset: a.end_offset,
-      comment: q.comment, tags: q.tags, flags: q.flags, ...(q.public ? { public: q.public } : {}),
+      comment: q.comment, tags: q.tags, flags: q.flags, ...(q.public ? { public: q.public } : {}), ...(q.not_adjustable ? { not_adjustable: q.not_adjustable } : {}),
     });
   }
   const site = r.body.public_site;
@@ -63,8 +63,18 @@ export interface ReaderSave { text: string; page?: number; comment?: string; tag
  */
 export async function saveReaderQuote(s: Stores, base: string, itemKey: string, save: ReaderSave, by: string) {
   const { page, ...rest } = save;
-  const r = await call(base, "POST", "/api/papers/quotes", { work: work(s, itemKey), ...rest, ...(page ? { file_page: page } : {}), by });
+  return readerAnswer(await call(base, "POST", "/api/papers/quotes", { work: work(s, itemKey), ...rest, ...(page ? { file_page: page } : {}), by }));
+}
+
+/** Moves the ends of one of the paper's quotes to where the Reader's handles were dragged, as the person moving them. */
+export async function adjustReaderQuote(base: string, quote: number, adjust: ReaderAdjustRequest, by: string) {
+  return readerAnswer(await call(base, "POST", `/api/papers/quotes/${quote}/adjust`, { ...adjust, by }));
+}
+
+/** quote-mcp's answer to a save or an adjustment, as the page shows it. */
+function readerAnswer(r: { status: number; body: Record<string, unknown> }) {
   const b = r.body;
+  if (r.status === 200 && b.saved === true) return { saved: true, quote: b.quote, warnings: (b.warnings as string[] | undefined) ?? [] };
   if (r.status === 201) return { saved: true, quote: b.quote, warnings: (b.warnings as string[] | undefined) ?? [] };
   if (r.status === 200) return { saved: false, already: true, reason: (b.reason as string | undefined) ?? "Already saved.", quote: b.quote };
   if (r.status === 422) {

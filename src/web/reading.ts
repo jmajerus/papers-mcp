@@ -14,6 +14,7 @@ import { esc, num, paperText, scriptHash } from "./layout.js";
  *   /admin/papers/<pdf>/pages      the Reader's JSON: ?start=&count= pages, with labels, sections, and outline,
  *                                  and the paper's quotes from quote-mcp to highlight
  *   POST /admin/papers/<pdf>/quotes  saves a selection to quote-mcp (src/quoteMcp.ts, src/server.ts)
+ *   POST /admin/papers/<pdf>/quotes/<id>  moves a quote's ends there, to where its highlight's handles were dragged
  *
  * A highlight opens the quote in quote-mcp's admin (/admin/quotes/<id> redirects there), to edit or delete.
  * "Open in Zotero" links use the zotero:// scheme, which the desktop app answers.
@@ -24,6 +25,7 @@ const READER = readerParts({
   pagesUrl: "/admin/papers/{id}/pages",
   backUrl: "/admin/papers/{id}",
   saveUrl: "/admin/papers/{id}/quotes",
+  adjustUrl: "/admin/papers/{id}/quotes/{quote}",
   quoteUrl: "/admin/quotes/{quote}",
   maxQuote: MAX_QUOTE,
   labels: { saved: "Saved quote #{id} in quote-mcp." },
