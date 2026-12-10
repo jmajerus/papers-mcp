@@ -279,7 +279,14 @@ describe("the Reader's quotes, through quote-mcp", () => {
     expect(posted.length).toBe(before);
     const down = await adjust(3);
     expect([down.status, await down.json()]).toEqual([502, expect.objectContaining({ error: expect.stringMatching(/couldn't check/) })]);
-    for (const b of [{}, { ...body, at: null }, { ...body, was: 1 }, { ...body, text: " " }]) expect((await adjust(1, b)).status).toBe(400);
+    // A malformed request is refused here, and never reaches quote-mcp.
+    const sent = posted.length;
+    const { end_offset: _, ...noEnd } = body.at;
+    for (const b of [
+      {}, [], { ...body, text: " " }, { ...body, was: 1 }, { ...body, was: " " }, { ...body, at: null }, { ...body, at: [] }, { ...body, at: [2, 0, 2, 9] }, { ...body, at: noEnd },
+      ...[{ start_page: 0 }, { end_page: 1.5 }, { start_offset: -1 }, { end_offset: "9" }, { end_offset: 2 ** 53 }].map((x) => ({ ...body, at: { ...body.at, ...x } })),
+    ]) expect((await adjust(1, b)).status, JSON.stringify(b)).toBe(400);
+    expect(posted.length).toBe(sent);
     expect((await adjust(1, body, { "sec-fetch-site": "cross-site", "content-type": "application/json" })).status).toBe(403);
     expect((await fetch(`${base}/admin/papers/PAAAA1111/quotes/1`)).status).toBe(405);
     expect((await fetch(`${base}/admin/papers/NOSUCH11/quotes/1`, { method: "POST", headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" }, body: JSON.stringify(body) })).status).toBe(404);

@@ -361,6 +361,14 @@ async function saveQuote(s: Stores, id: string, body: unknown, by: string): Prom
   }
 }
 
+/** Whether these are a quote's ends: whole pages from 1, and whole offsets from 0. */
+function isEnds(at: unknown): at is ReaderAdjustRequest["at"] {
+  if (typeof at !== "object" || at === null) return false;
+  const { start_page, start_offset, end_page, end_offset } = at as Record<string, unknown>;
+  const from = (n: unknown, least: number) => Number.isSafeInteger(n) && (n as number) >= least;
+  return from(start_page, 1) && from(start_offset, 0) && from(end_page, 1) && from(end_offset, 0);
+}
+
 /** The Reader's handles: a saved quote's new ends, checked and saved by quote-mcp as the person signed in. */
 async function adjustQuote(s: Stores, id: string, quote: number, body: unknown, by: string): Promise<ApiAnswer> {
   const no = (status: number, reason: string): ApiAnswer => ({ status, body: { saved: false, reason, error: reason } });
@@ -368,7 +376,9 @@ async function adjustQuote(s: Stores, id: string, quote: number, body: unknown, 
   const target = readerTarget(s, id);
   if (!target || target.redirect) return no(404, "No indexed PDF here.");
   const b = (typeof body === "object" && body !== null ? body : {}) as Partial<ReaderAdjustRequest>;
-  if (typeof b.text !== "string" || !b.text.trim() || typeof b.was !== "string" || typeof b.at !== "object" || b.at === null) return no(400, "Send text, was, and at.");
+  // Checked as quote-mcp checks them: its 400 would otherwise read as quote-mcp failing (502).
+  if (typeof b.text !== "string" || !b.text.trim() || typeof b.was !== "string" || !b.was.trim()) return no(400, "Send text and was: the words between the new ends, and those highlighted before.");
+  if (!isEnds(b.at)) return no(400, "Send at: { start_page, start_offset, end_page, end_offset }, pages from 1.");
   try {
     const answer = await adjustReaderQuote(s, s.config.quoteMcpUrl, target.item.key, quote, { text: b.text, was: b.was, at: b.at, request_id: typeof b.request_id === "string" ? b.request_id : "" }, by);
     return answer ? { status: 200, body: answer } : no(404, `Quote ${quote} isn't one of this paper's quotes.`);
