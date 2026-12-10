@@ -370,7 +370,8 @@ async function adjustQuote(s: Stores, id: string, quote: number, body: unknown, 
   const b = (typeof body === "object" && body !== null ? body : {}) as Partial<ReaderAdjustRequest>;
   if (typeof b.text !== "string" || !b.text.trim() || typeof b.was !== "string" || typeof b.at !== "object" || b.at === null) return no(400, "Send text, was, and at.");
   try {
-    return { status: 200, body: await adjustReaderQuote(s.config.quoteMcpUrl, quote, { text: b.text, was: b.was, at: b.at, request_id: typeof b.request_id === "string" ? b.request_id : "" }, by) };
+    const answer = await adjustReaderQuote(s, s.config.quoteMcpUrl, target.item.key, quote, { text: b.text, was: b.was, at: b.at, request_id: typeof b.request_id === "string" ? b.request_id : "" }, by);
+    return answer ? { status: 200, body: answer } : no(404, `Quote ${quote} isn't one of this paper's quotes.`);
   } catch (error) {
     if (error instanceof QuoteMcpError) return no(502, error.message);
     throw error;

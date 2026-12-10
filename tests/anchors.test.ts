@@ -272,6 +272,11 @@ describe("the Reader's quotes, through quote-mcp", () => {
     expect(await (await adjust(1)).json()).toEqual({ saved: true, quote: { id: 1 }, warnings: [] });
     expect(posted.at(-1)).toEqual({ ...body, id: "1", by: "LAN" });
     expect(await (await adjust(2)).json()).toMatchObject({ saved: false, reason: "It has marks." });
+    // Another work's quote can't be moved through this paper's URL.
+    const before = posted.length;
+    const other = await adjust(900);
+    expect([other.status, (await other.json() as { error: string }).error]).toEqual([404, "Quote 900 isn't one of this paper's quotes."]);
+    expect(posted.length).toBe(before);
     const down = await adjust(3);
     expect([down.status, await down.json()]).toEqual([502, expect.objectContaining({ error: expect.stringMatching(/couldn't check/) })]);
     for (const b of [{}, { ...body, at: null }, { ...body, was: 1 }, { ...body, text: " " }]) expect((await adjust(1, b)).status).toBe(400);

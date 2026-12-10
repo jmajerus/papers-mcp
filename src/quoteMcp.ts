@@ -28,6 +28,13 @@ async function call(base: string, method: "GET" | "POST", path: string, body?: u
 
 const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/${itemKey}`;
 
+/** Every quote quote-mcp has checked against the paper, and how much its public site shows. */
+async function paperQuotes(s: Stores, base: string, itemKey: string): Promise<{ all: QuoteMcpQuote[]; site: unknown }> {
+  const r = await call(base, "GET", `/api/papers/quotes?item=${encodeURIComponent(work(s, itemKey))}`);
+  if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this paper's quotes.`);
+  return { all: r.body.quotes as QuoteMcpQuote[], site: r.body.public_site };
+}
+
 /**
  * The paper's quotes on stored pages from–to (0-based) of one PDF. Where each is comes from the anchors kept
  * here, which follow every re-index and pin; quote-mcp only says which quotes there are, and their notes and
@@ -35,9 +42,7 @@ const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/
  * on all the paper's quotes, for the save bar's suggestions.
  */
 export async function readerQuotes(s: Stores, base: string, itemKey: string, attachment: string, from: number, to: number): Promise<{ quotes: ReaderQuote[]; tags: string[]; site?: PublicSite }> {
-  const r = await call(base, "GET", `/api/papers/quotes?item=${encodeURIComponent(work(s, itemKey))}`);
-  if (r.status !== 200 || !Array.isArray(r.body.quotes)) throw new QuoteMcpError(`quote-mcp answered ${r.status} for this paper's quotes.`);
-  const all = r.body.quotes as QuoteMcpQuote[];
+  const { all, site } = await paperQuotes(s, base, itemKey);
   const anchor = s.data.prepare("SELECT * FROM anchors WHERE quote_id = ? AND status = 'verified'");
   const quotes: ReaderQuote[] = [];
   for (const q of all) {
@@ -48,7 +53,6 @@ export async function readerQuotes(s: Stores, base: string, itemKey: string, att
       comment: q.comment, tags: q.tags, flags: q.flags, ...(q.public ? { public: q.public } : {}), ...(q.not_adjustable ? { not_adjustable: q.not_adjustable } : {}),
     });
   }
-  const site = r.body.public_site;
   return {
     quotes, tags: [...new Set(all.flatMap((q) => q.tags))].sort((a, b) => a.localeCompare(b)),
     ...(site === "quotes" || site === "catalogue" || site === "none" ? { site } : {}),
@@ -66,8 +70,13 @@ export async function saveReaderQuote(s: Stores, base: string, itemKey: string, 
   return readerAnswer(await call(base, "POST", "/api/papers/quotes", { work: work(s, itemKey), ...rest, ...(page ? { file_page: page } : {}), by }));
 }
 
-/** Moves the ends of one of the paper's quotes to where the Reader's handles were dragged, as the person moving them. */
-export async function adjustReaderQuote(base: string, quote: number, adjust: ReaderAdjustRequest, by: string) {
+/**
+ * Moves the ends of one of the paper's quotes to where the Reader's handles were dragged, as the person moving
+ * them. quote-mcp goes by the quote's number alone, so another work's quote is refused here: null.
+ */
+export async function adjustReaderQuote(s: Stores, base: string, itemKey: string, quote: number, adjust: ReaderAdjustRequest, by: string) {
+  const { all } = await paperQuotes(s, base, itemKey);
+  if (!all.some((q) => q.id === quote)) return null;
   return readerAnswer(await call(base, "POST", `/api/papers/quotes/${quote}/adjust`, { ...adjust, by }));
 }
 
