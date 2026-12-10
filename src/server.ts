@@ -22,7 +22,8 @@ import { adminQuotes } from "./web/quotes.js";
 import { INTAKE_CSP_SCRIPT, calibreAction, uploadAction } from "./web/intakeForms.js";
 import { FAVICON } from "./web/layout.js";
 import { ZoteroMcpError } from "./zoteroMcp.js";
-import { QuoteMcpError, publicFlags, saveReaderQuote } from "./quoteMcp.js";
+import type { ReaderAdjustRequest } from "@jmajerus/reader";
+import { QuoteMcpError, adjustReaderQuote, publicFlags, saveReaderQuote } from "./quoteMcp.js";
 import { READER_CSP, adminPaper, readerPage, readerPages, readerTarget } from "./web/reading.js";
 import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
 
@@ -44,7 +45,7 @@ import { type Stores, ToolError, papersFeed, papersStatus } from "./papers.js";
  *                               (src/web/intakeForms.ts); back to the page with what was done
  *   GET /admin/papers/<key>[/read|/pages]
  *                               a paper's page, the Reader over its PDF, and the Reader's JSON (src/web/reading.ts)
- *   POST /admin/papers/<pdf>/quotes  the Reader's save, to quote-mcp (src/quoteMcp.ts)
+ *   POST /admin/papers/<pdf>/quotes[/<id>]  the Reader's save, or its move of a saved quote's ends, to quote-mcp (src/quoteMcp.ts)
  *   (/admin/quotes asks quote-mcp's POST /api/papers/public which quotes its public site shows, on each view)
  *   GET /admin/quotes/<id>      redirects to the quote in quote-mcp's admin
  * With PAPERS_PUBLIC=catalogue, a second listener (PAPERS_PUBLIC_PORT) serves the public catalogue and nothing else.
@@ -190,13 +191,15 @@ export function serveHttp(s: Stores, options: ServeOptions): Promise<http.Server
         }
         return void res.writeHead(303, { location: `/admin/citekeys?done=${remember({ citekeys: message })}` }).end();
       }
-      const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes$/);
+      const save = url.pathname.match(/^\/admin\/papers\/([^/]+)\/quotes(?:\/(\d{1,15}))?$/);
       if (save) {
         if (req.method !== "POST") return void res.writeHead(405, { ...json, allow: "POST" }).end(JSON.stringify({ error: "POST a quote." }));
         // Only from the Reader's own page, as JSON.
         if (!sameOrigin(req)) return void res.writeHead(403, json).end(JSON.stringify({ error: "Save from the Reader." }));
         if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return void res.writeHead(415, json).end(JSON.stringify({ error: "Send JSON." }));
-        const answer = await saveQuote(s, decodeURIComponent(save[1]), await readJson(req), savedBy(who));
+        const body = await readJson(req);
+        const answer = save[2] ? await adjustQuote(s, decodeURIComponent(save[1]), Number(save[2]), body, savedBy(who))
+          : await saveQuote(s, decodeURIComponent(save[1]), body, savedBy(who));
         return void res.writeHead(answer.status, json).end(JSON.stringify(answer.body));
       }
       const quote = url.pathname.match(/^\/admin\/quotes\/(\d+)$/);
@@ -354,6 +357,33 @@ async function saveQuote(s: Stores, id: string, body: unknown, by: string): Prom
     };
   } catch (error) {
     if (error instanceof QuoteMcpError) return { status: 502, body: { saved: false, reason: error.message } };
+    throw error;
+  }
+}
+
+/** Whether these are a quote's ends: whole pages from 1, and whole offsets from 0. */
+function isEnds(at: unknown): at is ReaderAdjustRequest["at"] {
+  if (typeof at !== "object" || at === null) return false;
+  const { start_page, start_offset, end_page, end_offset } = at as Record<string, unknown>;
+  const from = (n: unknown, least: number) => Number.isSafeInteger(n) && (n as number) >= least;
+  return from(start_page, 1) && from(start_offset, 0) && from(end_page, 1) && from(end_offset, 0);
+}
+
+/** The Reader's handles: a saved quote's new ends, checked and saved by quote-mcp as the person signed in. */
+async function adjustQuote(s: Stores, id: string, quote: number, body: unknown, by: string): Promise<ApiAnswer> {
+  const no = (status: number, reason: string): ApiAnswer => ({ status, body: { saved: false, reason, error: reason } });
+  if (!s.config.quoteMcpUrl) return no(503, "Moving a quote's ends needs quote-mcp (PAPERS_QUOTE_MCP_URL).");
+  const target = readerTarget(s, id);
+  if (!target || target.redirect) return no(404, "No indexed PDF here.");
+  const b = (typeof body === "object" && body !== null ? body : {}) as Partial<ReaderAdjustRequest>;
+  // Checked as quote-mcp checks them: its 400 would otherwise read as quote-mcp failing (502).
+  if (typeof b.text !== "string" || !b.text.trim() || typeof b.was !== "string" || !b.was.trim()) return no(400, "Send text and was: the words between the new ends, and those highlighted before.");
+  if (!isEnds(b.at)) return no(400, "Send at: { start_page, start_offset, end_page, end_offset }, pages from 1.");
+  try {
+    const answer = await adjustReaderQuote(s, s.config.quoteMcpUrl, target.item.key, quote, { text: b.text, was: b.was, at: b.at, request_id: typeof b.request_id === "string" ? b.request_id : "" }, by);
+    return answer ? { status: 200, body: answer } : no(404, `Quote ${quote} isn't one of this paper's quotes.`);
+  } catch (error) {
+    if (error instanceof QuoteMcpError) return no(502, error.message);
     throw error;
   }
 }
