@@ -348,11 +348,21 @@ export function anchorChanges(s: Stores, since: string | null, limit = 500): Api
  */
 export function reanchorAnchors(db: DB, data: DB): { reanchored: number; orphaned: number; found: number } {
   const counts = { reanchored: 0, orphaned: 0, found: 0 };
+  // An orphaned anchor keeps its last place, but takes its file's label_source (an anchor from before data schema 5
+  // has none), and loses labels that aren't printed numbering. Quietly: the feed announces an orphan only once.
+  const backfill = data.prepare("UPDATE anchors SET label_source = ?, page_label = ?, end_page_label = ? WHERE quote_id = ?");
+  const orphanLabels = (r: AnchorRow, pdf: PdfRow) => {
+    const labels = [pdf.label_source, labelToSend(r.page_label, pdf.label_source), labelToSend(r.end_page_label, pdf.label_source)] as const;
+    if (labels[0] !== r.label_source || labels[1] !== r.page_label || labels[2] !== r.end_page_label) backfill.run(...labels, r.quote_id);
+  };
   for (const r of data.prepare("SELECT * FROM anchors ORDER BY quote_id").all() as AnchorRow[]) {
     const trashed = db.prepare("SELECT trashed FROM items WHERE key = ?").pluck().get(r.item_key) as number | undefined;
     const pdfs = trashed === 0 ? indexedPdfs(db, r.item_key) : [];
     const own = pdfs.find((p) => p.attachment_key === r.attachment_key);
-    if (r.status === "orphaned" && own && own.sha256 === r.sha256) continue;
+    if (r.status === "orphaned" && own && own.sha256 === r.sha256) {
+      orphanLabels(r, own);
+      continue;
+    }
     if (r.status === "verified" && own && own.sha256 === r.sha256) {
       const there = wordingAt(db, own.attachment_key, r);
       if (there && there.text === r.text) {
@@ -398,6 +408,7 @@ export function reanchorAnchors(db: DB, data: DB): { reanchored: number; orphane
       } else {
         // Remember which file it failed against, so the next refresh doesn't search the same file again.
         data.prepare("UPDATE anchors SET status = 'orphaned', sha256 = ?, updated_at = ? WHERE quote_id = ?").run(own?.sha256 ?? null, at, r.quote_id);
+        if (own) orphanLabels(r, own);
         if (r.status !== "orphaned") {
           recordChange(data, r.quote_id, "orphaned", "orphaned", fromRow(r), at);
           counts.orphaned++;

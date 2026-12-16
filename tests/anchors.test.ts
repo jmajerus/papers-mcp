@@ -181,6 +181,36 @@ describe("label_source", () => {
   });
 });
 
+describe("orphaned anchors and label_source", () => {
+  it("backfills an orphaned anchor's label_source and drops file-position labels, quietly", () => {
+    storeAnchor(s, { quote_id: 1, anchor: anchorOf() });
+    putPaper("AAAA1111", "doe2021work", ["Rewritten entirely."], { sha: "sha-3" });
+    expect(reanchorAnchors(s.db, s.data)).toMatchObject({ orphaned: 1 });
+    // As data schema 4 left it: no label_source, and a file position stored as its page.
+    s.data.prepare("UPDATE anchors SET label_source = NULL, page_label = '1', end_page_label = '1'").run();
+    s.db.prepare("UPDATE files SET label_source = 'file' WHERE attachment_key = 'PAAAA1111'").run();
+    const seq = () => (anchorChanges(s, null).body as { last: number }).last;
+    const before = seq();
+    expect(reanchorAnchors(s.db, s.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
+    expect(s.data.prepare("SELECT status, label_source, page_label, end_page_label FROM anchors WHERE quote_id = 1").get())
+      .toEqual({ status: "orphaned", label_source: "file", page_label: null, end_page_label: null });
+    expect(seq()).toBe(before);
+
+    // Printed numbering is kept; only the source is filled in.
+    s.data.prepare("UPDATE anchors SET label_source = NULL, page_label = '101', end_page_label = '101'").run();
+    s.db.prepare("UPDATE files SET label_source = 'pdf' WHERE attachment_key = 'PAAAA1111'").run();
+    reanchorAnchors(s.db, s.data);
+    expect(s.data.prepare("SELECT status, label_source, page_label FROM anchors WHERE quote_id = 1").get()).toEqual({ status: "orphaned", label_source: "pdf", page_label: "101" });
+
+    // A replaced file that still lacks the words: searched, still orphaned, with its new file's source.
+    s.data.prepare("UPDATE anchors SET label_source = NULL").run();
+    putPaper("AAAA1111", "doe2021work", ["Rewritten again."], { sha: "sha-4" });
+    expect(reanchorAnchors(s.db, s.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
+    expect(s.data.prepare("SELECT status, sha256, label_source FROM anchors WHERE quote_id = 1").get()).toEqual({ status: "orphaned", sha256: "sha-4", label_source: "pdf" });
+    expect(seq()).toBe(before);
+  });
+});
+
 describe("following the files", () => {
   const kinds = () => (anchorChanges(s, null).body as { changes: { kind: string; anchor: Anchor | null }[] }).changes;
 
