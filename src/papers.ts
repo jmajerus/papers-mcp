@@ -4,7 +4,7 @@ import { type LabelRange, type TextQuality, damagedSpellings, labelStyle } from 
 import { reanchorAnchors } from "./anchors.js";
 import type { Config } from "./config.js";
 import { type DB, getMeta, now } from "./db.js";
-import { filePath, relabel } from "./indexer.js";
+import { filePath, pinFor, relabel } from "./indexer.js";
 import { labelToSend } from "./labels.js";
 import { renderPdfPage } from "./pdf.js";
 import { fetchAttachment } from "./webdav.js";
@@ -19,6 +19,7 @@ export interface ItemRow { key: string; item_type: string; title: string; creato
 export interface FileRow {
   attachment_key: string; filename: string | null; status: string | null; error: string | null; page_count: number | null;
   label_source: string | null; numbering: string | null; quality: string | null; md5: string | null; date_added: string | null;
+  pdf_producer: string | null; pdf_creator: string | null;
 }
 interface PageRow { page_index: number; label: string | null; section: string | null; text: string }
 
@@ -55,7 +56,8 @@ export function resolvePaper(s: Stores, id: string): ItemRow {
 }
 
 export function files(s: Stores, item: string): FileRow[] {
-  return s.db.prepare(`SELECT a.key AS attachment_key, a.filename, a.md5, a.date_added, f.status, f.error, f.page_count, f.label_source, f.numbering, f.quality
+  return s.db.prepare(`SELECT a.key AS attachment_key, a.filename, a.md5, a.date_added, f.status, f.error, f.page_count, f.label_source, f.numbering, f.quality,
+    f.pdf_producer, f.pdf_creator
     FROM attachments a LEFT JOIN files f ON f.attachment_key = a.key
     WHERE a.parent_key = ? AND a.content_type = 'application/pdf' AND a.link_mode IN ('imported_file', 'imported_url') AND a.trashed = 0
     ORDER BY a.date_added, a.key`).all(item) as FileRow[];
@@ -175,15 +177,32 @@ export function readPaper(s: Stores, args: ReadArgs): string {
   return out.join("\n");
 }
 
-function labelInfo(file: FileRow & { page_count: number }, pages: { first: string | null; last: string | null }) {
-  const numbering = file.numbering ? JSON.parse(file.numbering) as { inferred: { offset: number; evidence: unknown; suggested_pin: LabelRange } | null; zotero_pages: string | null; notes: string[] } : null;
+interface Numbering {
+  inferred: { offset: number; evidence: unknown; suggested_pin: LabelRange } | null;
+  zotero_pages: string | null;
+  /** Unpaginated detection (absent before pdf-text 1.2.0's decision): tier 1, a converter; tier 2, an ambiguous or unnamed maker. */
+  detected?: { tier: 1 | 2; producer: string | null } | null;
+  unpaginated_hint?: boolean;
+  notes: string[];
+}
+
+function labelInfo(s: Stores, file: FileRow & { page_count: number }, pages: { first: string | null; last: string | null }) {
+  const numbering = file.numbering ? JSON.parse(file.numbering) as Numbering : null;
+  const made = file.pdf_producer || file.pdf_creator ? { pdf_producer: file.pdf_producer, pdf_creator: file.pdf_creator } : {};
+  let unpaginated: string | undefined;
+  if (file.label_source === "unpaginated") {
+    unpaginated = pinFor(s.data, file.attachment_key, file.md5) === "unpaginated"
+      ? "Pinned as unpaginated (pin_page_labels unpaginated: true): the PDF has no printed page numbers, so its pages have no page_label and quotes from it are cited by section. pin_page_labels clear: true undoes it."
+      : `Detected as unpaginated: ${numbering?.detected?.producer ?? "a converter"} made it from a reflowable text, and it has no page-label metadata and no printed page numbers were found, so its pages have no page_label and quotes from it are cited by section. If it does print an edition's page numbers, check one with render_page and pin them with pin_page_labels.`;
+  }
   return {
-    source: file.label_source, first: pages.first, last: pages.last,
+    source: file.label_source, first: pages.first, last: pages.last, ...made,
     inferred: numbering?.inferred ? { first_page_printed: String(1 - numbering.inferred.offset), evidence: numbering.inferred.evidence, suggested_pin: numbering.inferred.suggested_pin } : null,
     zotero_pages: numbering?.zotero_pages ?? null,
+    ...(numbering?.unpaginated_hint ? { unpaginated_hint: true } : {}),
     ...(numbering?.notes.length ? { notes: numbering.notes } : {}),
-    ...(file.label_source === "file" ? { warning: "page_label is the file position, not a printed number: check a page with render_page, then pin the numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if the PDF has no printed page numbers. Until then quote-mcp is sent no page label for it." } : {}),
-    ...(file.label_source === "unpaginated" ? { note: "Pinned as unpaginated (pin_page_labels unpaginated: true): the PDF has no printed page numbers, so its pages have no page_label and quotes from it are cited by section. pin_page_labels clear: true undoes it." } : {}),
+    ...(file.label_source === "file" ? { warning: `page_label is the file position, not a printed number${numbering?.unpaginated_hint ? ", and the PDF may print no page numbers at all" : ""}: check a page with render_page, then pin the numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if the PDF has no printed page numbers. Until then quote-mcp is sent no page label for it.` } : {}),
+    ...(unpaginated ? { note: unpaginated } : {}),
   };
 }
 
@@ -200,7 +219,7 @@ export function paperOutline(s: Stores, id: string, attachment?: string) {
   return {
     ...base, attachment: key, page_count: file.page_count, outline,
     ...(outline.length ? {} : { note: "The PDF has no outline; read_paper by page range." }),
-    page_labels: labelInfo(file, { first: label(0), last: label(file.page_count - 1) }),
+    page_labels: labelInfo(s, file, { first: label(0), last: label(file.page_count - 1) }),
     text_quality: file.quality ? JSON.parse(file.quality) as TextQuality : null,
   };
 }
@@ -264,7 +283,7 @@ export async function citePassage(s: Stores, args: CiteArgs) {
     const a = { ...stored, label: labelToSend(stored.label, file.label_source) };
     const b = { label: labelToSend((page.get(key, last - 1) as { label: string | null }).label, file.label_source) };
     if (a.label) locator = { label: "page", locator: b.label && b.label !== a.label ? `${a.label}–${b.label}` : a.label };
-    else if (file.label_source === "unpaginated") warnings.push("The PDF is pinned as unpaginated: it has no printed page numbers, so there is no locator. Cite it by section.");
+    else if (file.label_source === "unpaginated") warnings.push("The PDF is unpaginated (get_paper_outline says whether pinned or detected): it has no printed page numbers, so there is no locator. Cite it by section.");
     else if (file.label_source === "file") warnings.push("The PDF's page labels are only file positions, so there is no locator. Check a page with render_page, then pin the printed numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if it has no printed page numbers; until then cite it by section.");
     else warnings.push("The page has no label, so there is no locator.");
     position = { attachment: key, file_page: first, end_file_page: last, page_label: a.label, end_page_label: b.label, section: a.section, label_source: file.label_source };
