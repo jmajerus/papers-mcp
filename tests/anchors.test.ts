@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import type http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { type Anchor, anchorChanges, deleteAnchor, itemsFeed, reanchorAnchors, storeAnchor, verifyPassage } from "../src/anchors.js";
@@ -130,6 +134,80 @@ describe("anchors", () => {
     expect(storeAnchor(s, { quote_id: 1, anchor: { ...anchor, zotero: { library: "groups/1", key: "AAAA1111" } } })).toEqual({ status: 404, body: { error: "no-item" } });
     expect(storeAnchor(s, { quote_id: 0, anchor }).status).toBe(400);
     expect(storeAnchor(s, { quote_id: 1, anchor: { text: "x" } }).status).toBe(400);
+  });
+});
+
+describe("label_source", () => {
+  it("sends where the labels come from, and no printed page for file positions", () => {
+    expect(verify({ item: "doe2021work", text: "A closing remark" }).body).toMatchObject({ label_source: "pdf", page_label: "102", anchor: { label_source: "pdf", page_label: "102" } });
+    s.db.prepare("UPDATE files SET label_source = 'file' WHERE attachment_key = 'PAAAA1111'").run();
+    expect(verify({ item: "doe2021work", text: "A closing remark" }).body).toMatchObject({
+      file_page: 2, page_label: null, end_page_label: null, locator: null, label_source: "file",
+      anchor: { page_label: null, end_page_label: null, label_source: "file" },
+    });
+    const miss = verify({ item: "doe2021work", text: "A closing remark that is not in the paper anywhere" });
+    expect((miss.body.closest as Record<string, unknown>[])[0]).toMatchObject({ page_label: null, locator: null, label_source: "file" });
+  });
+
+  it("adds label_source and unpaginated to a schema 4 data.db", () => {
+    const dir = mkdtempSync(join(tmpdir(), "papers-data-"));
+    const old = new Database(join(dir, "data.db"));
+    old.exec(`CREATE TABLE label_pins (attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL);
+      INSERT INTO label_pins VALUES ('PX', NULL, '[{"file_page":1,"page_label":"3"}]', NULL, '2026-01-01');
+      CREATE TABLE anchors (quote_id INTEGER PRIMARY KEY, library TEXT NOT NULL, item_key TEXT NOT NULL, attachment_key TEXT NOT NULL, sha256 TEXT,
+        start_page INTEGER NOT NULL, start_offset INTEGER NOT NULL, end_page INTEGER NOT NULL, end_offset INTEGER NOT NULL,
+        page_label TEXT, end_page_label TEXT, section TEXT, prefix TEXT NOT NULL, suffix TEXT NOT NULL, text TEXT NOT NULL, reading TEXT,
+        status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      PRAGMA user_version = 4;`);
+    old.close();
+    const data = openData(join(dir, "data.db"));
+    expect(data.prepare("SELECT unpaginated FROM label_pins").pluck().get()).toBe(0);
+    expect(data.prepare("SELECT name FROM pragma_table_info('anchors')").pluck().all()).toContain("label_source");
+    expect(data.pragma("user_version", { simple: true })).toBe(5);
+    data.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reanchors when a file's label source changes, and when an older anchor has none", () => {
+    storeAnchor(s, { quote_id: 1, anchor: anchorOf() });
+    s.data.prepare("UPDATE anchors SET label_source = NULL").run();
+    expect(reanchorAnchors(s.db, s.data)).toMatchObject({ reanchored: 1 });
+    expect(s.data.prepare("SELECT label_source FROM anchors").pluck().get()).toBe("pdf");
+    s.db.prepare("UPDATE files SET label_source = 'unpaginated' WHERE attachment_key = 'PAAAA1111'").run();
+    s.db.prepare("UPDATE pages SET label = NULL WHERE attachment_key = 'PAAAA1111'").run();
+    expect(reanchorAnchors(s.db, s.data)).toMatchObject({ reanchored: 1 });
+    const changes = (anchorChanges(s, null).body as { changes: { kind: string; anchor: Anchor }[] }).changes;
+    expect(changes.at(-1)).toMatchObject({ kind: "reanchored", anchor: { page_label: null, end_page_label: null, label_source: "unpaginated" } });
+  });
+});
+
+describe("orphaned anchors and label_source", () => {
+  it("backfills an orphaned anchor's label_source and drops file-position labels, quietly", () => {
+    storeAnchor(s, { quote_id: 1, anchor: anchorOf() });
+    putPaper("AAAA1111", "doe2021work", ["Rewritten entirely."], { sha: "sha-3" });
+    expect(reanchorAnchors(s.db, s.data)).toMatchObject({ orphaned: 1 });
+    // As data schema 4 left it: no label_source, and a file position stored as its page.
+    s.data.prepare("UPDATE anchors SET label_source = NULL, page_label = '1', end_page_label = '1'").run();
+    s.db.prepare("UPDATE files SET label_source = 'file' WHERE attachment_key = 'PAAAA1111'").run();
+    const seq = () => (anchorChanges(s, null).body as { last: number }).last;
+    const before = seq();
+    expect(reanchorAnchors(s.db, s.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
+    expect(s.data.prepare("SELECT status, label_source, page_label, end_page_label FROM anchors WHERE quote_id = 1").get())
+      .toEqual({ status: "orphaned", label_source: "file", page_label: null, end_page_label: null });
+    expect(seq()).toBe(before);
+
+    // Printed numbering is kept; only the source is filled in.
+    s.data.prepare("UPDATE anchors SET label_source = NULL, page_label = '101', end_page_label = '101'").run();
+    s.db.prepare("UPDATE files SET label_source = 'pdf' WHERE attachment_key = 'PAAAA1111'").run();
+    reanchorAnchors(s.db, s.data);
+    expect(s.data.prepare("SELECT status, label_source, page_label FROM anchors WHERE quote_id = 1").get()).toEqual({ status: "orphaned", label_source: "pdf", page_label: "101" });
+
+    // A replaced file that still lacks the words: searched, still orphaned, with its new file's source.
+    s.data.prepare("UPDATE anchors SET label_source = NULL").run();
+    putPaper("AAAA1111", "doe2021work", ["Rewritten again."], { sha: "sha-4" });
+    expect(reanchorAnchors(s.db, s.data)).toEqual({ reanchored: 0, orphaned: 0, found: 0 });
+    expect(s.data.prepare("SELECT status, sha256, label_source FROM anchors WHERE quote_id = 1").get()).toEqual({ status: "orphaned", sha256: "sha-4", label_source: "pdf" });
+    expect(seq()).toBe(before);
   });
 });
 

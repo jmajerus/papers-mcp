@@ -9,12 +9,28 @@ import { type LabelPage, type LabelRange, type PrintedNumbering, inferNumbering,
  *   inferred      the printed numbering read from the running heads and folios (@jmajerus/pdf-text)
  *   zotero_pages  Zotero's page range for the item, when it spans exactly the file's pages
  *   file          the file positions, when nothing better is known: get_paper_outline says so
+ *   unpaginated   no printed pages to cite (pinned with pin_page_labels unpaginated: true): every label null,
+ *                 and quotes from it are cited by section
+ *
+ * pages.label keeps the file positions for a "file" source, so read_paper and the Reader can name a page by
+ * them; only verify and the anchors quote-mcp follows send null for them (labelToSend), so a file position is
+ * never cited as a printed page.
  *
  * When inference and Zotero's range disagree, the folios win (they are on the file being cited) and the
  * disagreement is reported.
  */
 
-export type LabelSource = "pinned" | "pdf" | "inferred" | "zotero_pages" | "file";
+export type LabelSource = "pinned" | "pdf" | "inferred" | "zotero_pages" | "file" | "unpaginated";
+
+/** A pin: a checked printed numbering, or that the PDF has no printed pages to cite. */
+export type LabelPin = LabelRange[] | "unpaginated";
+
+/** Sources whose labels are printed page numbers, which a citation can give as "p. N". */
+export const PRINTED_SOURCES: readonly LabelSource[] = ["pinned", "pdf", "inferred", "zotero_pages"];
+
+/** The page label to send quote-mcp for a page with this stored label: null unless the source is printed numbering. */
+export const labelToSend = (label: string | null, source: string | null): string | null =>
+  source !== null && (PRINTED_SOURCES as readonly string[]).includes(source) ? label : null;
 
 export interface LabelDecision {
   labels: (string | null)[];
@@ -40,12 +56,13 @@ export function zoteroRange(pages: string | null): { first: number; last: number
 /** What the inferred numbering prints on file page 1 (file_page = printed + offset). */
 const firstPrinted = (n: PrintedNumbering) => 1 - n.offset;
 
-export function decideLabels(pages: LabelPage[], zoteroPages: string | null, pin: LabelRange[] | null): LabelDecision {
+export function decideLabels(pages: LabelPage[], zoteroPages: string | null, pin: LabelPin | null): LabelDecision {
   const count = pages.length;
   const notes: string[] = [];
   const { numbering: inferred } = inferNumbering(pages, undefined, { offsets: { min: -9999, max: 40 } });
   const range = zoteroRange(zoteroPages);
   const base = { inferred, zotero_pages: zoteroPages, notes };
+  if (pin === "unpaginated") return { ...base, labels: pages.map(() => null), source: "unpaginated" };
   if (pin?.length) return { ...base, labels: pinnedLabels(pin, count), source: "pinned" };
 
   const pdf = pages.map((p) => p.label);
