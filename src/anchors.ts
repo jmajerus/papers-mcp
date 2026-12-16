@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { CONTEXT, HAS_LIGATURE, type MatchPage, type QuoteAnchor, damagedSpellings, joinedPageText, locate, normalizeQuote } from "@jmajerus/pdf-text";
 import { type DB, getMeta, now, setMeta } from "./db.js";
+import { labelToSend } from "./labels.js";
 import type { Stores } from "./papers.js";
 
 /**
@@ -24,7 +25,11 @@ export interface Anchor {
   attachment: string;
   sha256: string | null;
   start_page: number; start_offset: number; end_page: number; end_offset: number;
-  page_label: string | null; end_page_label: string | null; section: string | null;
+  /** Printed page labels: null unless label_source is printed numbering (pinned, pdf, inferred, zotero_pages). */
+  page_label: string | null; end_page_label: string | null;
+  /** Where the PDF's page labels come from (files.label_source); "file" and "unpaginated" have no printed page to cite. */
+  label_source: string | null;
+  section: string | null;
   prefix: string; suffix: string; text: string;
   /** The printed reading, when the stored text lost letters to ligatures; as corpus-mcp's anchors carry it. */
   reading?: string;
@@ -35,6 +40,7 @@ interface AnchorRow {
   start_page: number; start_offset: number; end_page: number; end_offset: number;
   page_label: string | null; end_page_label: string | null; section: string | null;
   prefix: string; suffix: string; text: string; reading: string | null; status: "verified" | "orphaned"; created_at: string; updated_at: string;
+  label_source: string | null;
 }
 
 type ChangeKind = "stored" | "replaced" | "reanchored" | "orphaned" | "found" | "deleted";
@@ -43,7 +49,7 @@ type ChangeKind = "stored" | "replaced" | "reanchored" | "orphaned" | "found" | 
 export interface ApiAnswer { status: number; body?: unknown }
 
 interface ItemRow { key: string; title: string; citekey: string | null }
-interface PdfRow { attachment_key: string; sha256: string | null; page_count: number }
+interface PdfRow { attachment_key: string; sha256: string | null; page_count: number; label_source: string | null }
 
 const ZOTERO_KEY = /^zotero:((?:users|groups)\/\d+)\/([A-Za-z0-9]+)$/;
 
@@ -65,7 +71,7 @@ const ref = (s: Stores, item: ItemRow): ItemRef => ({ library: s.config.zotero.l
 
 /** A paper's indexed PDFs, in the order its other tools read them (the first is the one they read by default). */
 function indexedPdfs(db: DB, itemKey: string): PdfRow[] {
-  return db.prepare(`SELECT f.attachment_key, f.sha256, f.page_count FROM files f JOIN attachments a ON a.key = f.attachment_key
+  return db.prepare(`SELECT f.attachment_key, f.sha256, f.page_count, f.label_source FROM files f JOIN attachments a ON a.key = f.attachment_key
     WHERE a.parent_key = ? AND a.trashed = 0 AND f.status = 'indexed' ORDER BY a.date_added, a.key`).all(itemKey) as PdfRow[];
 }
 
@@ -127,14 +133,16 @@ export function findIn(db: DB, attachment: string, page: number | undefined, tex
 function closest(db: DB, pdfs: PdfRow[], text: string) {
   const words = lookupWords(text, 8);
   if (!words.length || !pdfs.length) return [];
-  const rows = db.prepare(`SELECT p.attachment_key, p.page_index, pg.label, pg.section, snippet(passages, 0, '«', '»', '…', 30) AS snippet
+  const rows = db.prepare(`SELECT p.attachment_key, p.page_index, pg.label, pg.section, f.label_source, snippet(passages, 0, '«', '»', '…', 30) AS snippet
     FROM passages p JOIN pages pg ON pg.attachment_key = p.attachment_key AND pg.page_index = p.page_index
+    JOIN files f ON f.attachment_key = p.attachment_key
     WHERE passages MATCH ? AND p.attachment_key IN (SELECT value FROM json_each(?)) ORDER BY bm25(passages) LIMIT 3`)
     .all(words.map(spellings).join(" OR "), JSON.stringify(pdfs.map((p) => p.attachment_key))) as
-    { attachment_key: string; page_index: number; label: string | null; section: string | null; snippet: string }[];
-  return rows.map((r) => ({
-    attachment: r.attachment_key, file_page: r.page_index + 1, page_label: r.label, section: r.section, locator: locator(r.label, null), snippet: r.snippet,
-  }));
+    { attachment_key: string; page_index: number; label: string | null; section: string | null; label_source: string | null; snippet: string }[];
+  return rows.map((r) => {
+    const label = labelToSend(r.label, r.label_source);
+    return { attachment: r.attachment_key, file_page: r.page_index + 1, page_label: label, label_source: r.label_source, section: r.section, locator: locator(label, null), snippet: r.snippet };
+  });
 }
 
 /** A printed page or range ("p. 211–212"); null when the page has no label. */
@@ -149,7 +157,8 @@ function anchorOf(db: DB, library: string, itemKey: string, pdf: PdfRow, a: Quot
   return {
     zotero: { library, key: itemKey }, attachment: pdf.attachment_key, sha256: pdf.sha256,
     start_page: a.start_page, start_offset: a.start_offset, end_page: a.end_page, end_offset: a.end_offset,
-    page_label: s?.label ?? null, end_page_label: e?.label ?? null, section: s?.section ?? null,
+    page_label: labelToSend(s?.label ?? null, pdf.label_source), end_page_label: labelToSend(e?.label ?? null, pdf.label_source),
+    label_source: pdf.label_source, section: s?.section ?? null,
     prefix: a.prefix, suffix: a.suffix, text: a.text,
     ...(a.reading && a.reading !== a.text ? { reading: a.reading } : {}),
   };
@@ -158,14 +167,16 @@ function anchorOf(db: DB, library: string, itemKey: string, pdf: PdfRow, a: Quot
 const fromRow = (r: AnchorRow): Anchor => ({
   zotero: { library: r.library, key: r.item_key }, attachment: r.attachment_key, sha256: r.sha256,
   start_page: r.start_page, start_offset: r.start_offset, end_page: r.end_page, end_offset: r.end_offset,
-  page_label: r.page_label, end_page_label: r.end_page_label, section: r.section,
+  page_label: r.page_label, end_page_label: r.end_page_label, label_source: r.label_source, section: r.section,
   prefix: r.prefix, suffix: r.suffix, text: r.text, ...(r.reading ? { reading: r.reading } : {}),
 });
 
 /**
  * POST /api/verify { item, text, file_page? }: is this text in this paper, and where? `item` is
  * zotero:<library>/<key>, an item key, or a citekey. `file_page` (1-based, a position in the file) says where to
- * look first. Every indexed PDF of the paper is searched, the first one first.
+ * look first. Every indexed PDF of the paper is searched, the first one first. label_source says where the
+ * PDF's page labels come from; for "file" (file positions) and "unpaginated", page_label, end_page_label, and
+ * locator are null, so a file position is never cited as a printed page.
  */
 export function verifyPassage(s: Stores, body: unknown): ApiAnswer {
   if (!isObject(body)) return bad("Send { item, text, file_page? }.");
@@ -203,7 +214,7 @@ export function verifyPassage(s: Stores, body: unknown): ApiAnswer {
       body: {
         match: true, exact: wanted === text, text, ...restored, locator: locator(anchor.page_label, anchor.end_page_label),
         file_page: anchor.start_page + 1, end_file_page: anchor.end_page + 1, page_label: anchor.page_label, end_page_label: anchor.end_page_label,
-        section: anchor.section, attachment: pdf.attachment_key, anchor, item,
+        label_source: anchor.label_source, section: anchor.section, attachment: pdf.attachment_key, anchor, item,
       },
     };
   }
@@ -228,18 +239,19 @@ function recordChange(data: DB, quoteId: number, kind: ChangeKind, status: strin
 function writeAnchor(data: DB, quoteId: number, a: Anchor, status: "verified" | "orphaned", at: string): void {
   data.prepare(`
     INSERT INTO anchors (quote_id, library, item_key, attachment_key, sha256, start_page, start_offset, end_page, end_offset, page_label, end_page_label,
-      section, prefix, suffix, text, reading, status, created_at, updated_at)
+      label_source, section, prefix, suffix, text, reading, status, created_at, updated_at)
     VALUES (@quote_id, @library, @item_key, @attachment, @sha256, @start_page, @start_offset, @end_page, @end_offset, @page_label, @end_page_label,
-      @section, @prefix, @suffix, @text, @reading, @status, @at, @at)
+      @label_source, @section, @prefix, @suffix, @text, @reading, @status, @at, @at)
     ON CONFLICT (quote_id) DO UPDATE SET library = excluded.library, item_key = excluded.item_key, attachment_key = excluded.attachment_key,
       sha256 = excluded.sha256, start_page = excluded.start_page, start_offset = excluded.start_offset, end_page = excluded.end_page,
-      end_offset = excluded.end_offset, page_label = excluded.page_label, end_page_label = excluded.end_page_label, section = excluded.section,
+      end_offset = excluded.end_offset, page_label = excluded.page_label, end_page_label = excluded.end_page_label,
+      label_source = excluded.label_source, section = excluded.section,
       prefix = excluded.prefix, suffix = excluded.suffix, text = excluded.text, reading = excluded.reading, status = excluded.status,
       updated_at = excluded.updated_at`)
     .run({
       quote_id: quoteId, library: a.zotero.library, item_key: a.zotero.key, attachment: a.attachment, sha256: a.sha256,
       start_page: a.start_page, start_offset: a.start_offset, end_page: a.end_page, end_offset: a.end_offset,
-      page_label: a.page_label, end_page_label: a.end_page_label, section: a.section, prefix: a.prefix, suffix: a.suffix, text: a.text,
+      page_label: a.page_label, end_page_label: a.end_page_label, label_source: a.label_source, section: a.section, prefix: a.prefix, suffix: a.suffix, text: a.text,
       reading: a.reading ?? null, status, at,
     });
 }
@@ -329,7 +341,7 @@ export function anchorChanges(s: Stores, since: string | null, limit = 500): Api
 }
 
 /**
- * After a refresh or a page-label pin: each anchor still at its place keeps it, with its page labels and section
+ * After a refresh or a page-label pin: each anchor still at its place keeps it, with its page labels, label_source, and section
  * brought up to date. One whose words moved (a replaced file, or a new extractor) is found again by its wording,
  * near the old place, then anywhere in its PDF, then in the paper's other PDFs; one that isn't is orphaned, and
  * tried again when its PDF changes. Each outcome is a change quote-mcp follows.

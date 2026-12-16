@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { EXTRACTOR_VERSION, type LabelPage, type LabelRange, chunkPage, sectionPaths, textQuality } from "@jmajerus/pdf-text";
 import type { Config } from "./config.js";
 import { type DB, now } from "./db.js";
-import { decideLabels } from "./labels.js";
+import { type LabelPin, decideLabels } from "./labels.js";
 import { extractPdf } from "./pdf.js";
 import { FileMissing, type WebDavConfig, fetchAttachment, md5 } from "./webdav.js";
 import { type PaperPdf, paperPdfs } from "./zotero.js";
@@ -36,11 +36,11 @@ function pending(row: FileRow | undefined, pdf: PaperPdf): boolean {
   return row.extractor_version !== EXTRACTOR_VERSION;
 }
 
-export function pinFor(data: DB, key: string, fileMd5: string | null): LabelRange[] | null {
-  const pin = data.prepare("SELECT md5, ranges FROM label_pins WHERE attachment_key = ?").get(key) as { md5: string | null; ranges: string } | undefined;
+export function pinFor(data: DB, key: string, fileMd5: string | null): LabelPin | null {
+  const pin = data.prepare("SELECT md5, ranges, unpaginated FROM label_pins WHERE attachment_key = ?").get(key) as { md5: string | null; ranges: string; unpaginated: number } | undefined;
   // A pin was checked against one file; a replaced file needs checking again.
   if (!pin || (pin.md5 && fileMd5 && pin.md5 !== fileMd5)) return null;
-  return JSON.parse(pin.ranges) as LabelRange[];
+  return pin.unpaginated ? "unpaginated" : JSON.parse(pin.ranges) as LabelRange[];
 }
 
 /** Drops what an attachment left in the index. */

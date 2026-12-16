@@ -27,7 +27,7 @@ only, everything else answers on the LAN and through Cloudflare Access only, and
 | `read_paper` | Text by page range, printed page, or section |
 | `render_page` | A page as a PNG, for figures and tables and to check a printed number |
 | `cite_passage` | CSL JSON from the Zotero record (through holdings-mcp) and a locator with the printed pages |
-| `pin_page_labels` | Record a PDF's printed numbering when the labels are wrong |
+| `pin_page_labels` | Record a PDF's printed numbering when the labels are wrong, or that it has none (`unpaginated: true`) |
 | `identify_paper` | Metadata for a DOI, arXiv id, PMID, or pasted reference; whether Zotero has it; whether a free PDF exists |
 | `file_paper` | The zotero-mcp calls that file papers in the staging collection, or attach a free PDF to a paper already in Zotero |
 | `intake_worklist` | Papers in Zotero without a PDF, by whether a free copy exists, and lookups waiting on a person |
@@ -115,7 +115,8 @@ On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with tex
 `POST /api/refresh` syncs and indexes now. For quote-mcp, on the LAN too, `POST /api/verify` checks a quote's words
 against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep where a quote is,
 `GET /api/anchors/changes?since=N` numbers every move, and `GET /api/papers/items` lists the papers with text
-(src/anchors.ts). For the Calibre migration, each refresh copies corpus-mcp's list of Calibre records that look like
+(src/anchors.ts). Verify and every anchor carry `label_source` (`pinned`, `pdf`, `inferred`, `zotero_pages`, `file`, or
+`unpaginated`); for `file` and `unpaginated` their `page_label` and `locator` are null, so a file position is never cited as a printed page. For the Calibre migration, each refresh copies corpus-mcp's list of Calibre records that look like
 papers (`PAPERS_CORPUS_URL`), the `calibre_worklist` and `file_calibre_papers` tools prepare batches of zotero-mcp calls
 for the owner to approve, and `GET /api/papers/filed` tells corpus-mcp which records are filed here (src/calibre.ts). PDFs put in the
 `upload-paper` folder (`PAPERS_UPLOAD_DIR`; put there on the NAS or uploaded from the intake page) are papers by the owner's say-so: each refresh reads new

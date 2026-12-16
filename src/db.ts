@@ -18,7 +18,7 @@ export type DB = Database.Database;
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
 export const INDEX_SCHEMA = 7;
-export const DATA_SCHEMA = 4;
+export const DATA_SCHEMA = 5;
 
 const INDEX = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,7 +43,7 @@ CREATE INDEX IF NOT EXISTS attachments_parent ON attachments (parent_key);
 CREATE TABLE IF NOT EXISTS files (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, status TEXT NOT NULL, error TEXT, bytes INTEGER,
   extractor_version INTEGER, page_count INTEGER,
-  -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, or file (file positions).
+  -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, file (file positions), or unpaginated (pinned: no printed pages).
   label_source TEXT, numbering TEXT, quality TEXT, checked_at TEXT NOT NULL, indexed_at TEXT,
   -- The indexed file's SHA-256, which anchors name it by (Zotero's md5 says when it changed).
   sha256 TEXT
@@ -98,9 +98,11 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Citekeys papers-mcp minted or the owner wrote (src/citekeys.ts), held until the index has them, so no key is given
 -- twice in the meantime: item_key is the item it is for, null for one not yet added.
 CREATE TABLE IF NOT EXISTS citekey_reservations (citekey TEXT PRIMARY KEY COLLATE NOCASE, item_key TEXT, reserved_at TEXT NOT NULL);
--- A printed numbering someone checked: ranges of { file_page, page_label }, for the file with this md5.
+-- A printed numbering someone checked: ranges of { file_page, page_label }, for the file with this md5; or, with
+-- unpaginated = 1 and ranges '[]', that the file has no printed pages to cite.
 CREATE TABLE IF NOT EXISTS label_pins (
-  attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL
+  attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL,
+  unpaginated INTEGER NOT NULL DEFAULT 0
 );
 -- The intake queue's decisions (src/intake.ts), one row per paper: ident is doi:<doi>, arxiv:<id>, pmid:<id>,
 -- zotero:<item key>, ref:<pasted reference>, upload:<sha256> (src/uploads.ts), or calibre:<Calibre UUID> (src/calibre.ts; also returned, a record kept as a
@@ -112,11 +114,12 @@ CREATE TABLE IF NOT EXISTS intake (
 );
 -- Where a quote-mcp quote is in a paper's PDF (src/anchors.ts): pages are 0-based indices into the stored pages,
 -- offsets into each page's text. status: verified, or orphaned (its words aren't in the file any more).
+-- label_source is the file's (files.label_source) when the anchor was placed; page_label is null unless it is printed numbering.
 CREATE TABLE IF NOT EXISTS anchors (
   quote_id INTEGER PRIMARY KEY, library TEXT NOT NULL, item_key TEXT NOT NULL, attachment_key TEXT NOT NULL, sha256 TEXT,
   start_page INTEGER NOT NULL, start_offset INTEGER NOT NULL, end_page INTEGER NOT NULL, end_offset INTEGER NOT NULL,
   page_label TEXT, end_page_label TEXT, section TEXT, prefix TEXT NOT NULL, suffix TEXT NOT NULL, text TEXT NOT NULL, reading TEXT,
-  status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, label_source TEXT
 );
 CREATE INDEX IF NOT EXISTS anchors_item ON anchors (item_key);
 -- Every change to an anchor, numbered, for quote-mcp to follow (GET /api/anchors/changes).
@@ -129,6 +132,7 @@ CREATE TABLE IF NOT EXISTS anchor_changes (
 /** Columns added to tables an older schema made, which CREATE TABLE IF NOT EXISTS leaves as they were. */
 const ADDED: Record<string, [table: string, column: string, type: string][]> = {
   index: [["files", "sha256", "TEXT"]],
+  data: [["label_pins", "unpaginated", "INTEGER NOT NULL DEFAULT 0"], ["anchors", "label_source", "TEXT"]],
 };
 
 function open(path: string, schema: string, version: number, added: [string, string, string][] = []): DB {
@@ -148,7 +152,7 @@ function open(path: string, schema: string, version: number, added: [string, str
 }
 
 export const openIndex = (path: string): DB => open(path, INDEX, INDEX_SCHEMA, ADDED.index);
-export const openData = (path: string): DB => open(path, DATA, DATA_SCHEMA);
+export const openData = (path: string): DB => open(path, DATA, DATA_SCHEMA, ADDED.data);
 
 export function getMeta(db: DB, key: string): string | undefined {
   return db.prepare("SELECT value FROM meta WHERE key = ?").pluck().get(key) as string | undefined;

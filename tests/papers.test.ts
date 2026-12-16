@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { openData, openIndex } from "../src/db.js";
 import { md5 } from "../src/webdav.js";
+import { type Anchor, anchorChanges, deleteAnchor, storeAnchor, verifyPassage } from "../src/anchors.js";
 import { type Stores, ToolError, citePassage, paperOutline, papersFeed, papersStatus, pinPageLabels, readPaper, renderPaperPage, resolvePaper, searchPapers } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { refresh } from "../src/refresh.js";
@@ -175,6 +176,33 @@ describe("tools", () => {
     expect(r).toMatchObject({ label_source: "pinned", first_page_label: "21", last_page_label: "22" });
     expect(pinPageLabels(s, { paper: "PAPER003", clear: true }).label_source).toBe("file");
     expect(() => pinPageLabels(s, { paper: "PAPER003", file_page: 1, page_label: "abc" })).toThrow(/arabic nor a roman/);
+  });
+
+  it("pins a PDF as unpaginated, which verify and the anchor feed follow", () => {
+    const text = (s.db.prepare("SELECT text FROM pages WHERE attachment_key = 'ATTACH03' AND page_index = 1").pluck().get() as string).slice(0, 80).trim();
+    const verify = () => verifyPassage(s, { item: "PAPER003", text }).body as Record<string, unknown> & { anchor: Anchor };
+    const last = () => (anchorChanges(s, null).body as { changes: { kind: string; anchor: Anchor }[] }).changes.at(-1);
+    // File positions: kept for read_paper, never sent to quote-mcp as printed pages.
+    expect(readPaper(s, { paper: "PAPER003", file_page: 2 })).toContain("file_page 2 · page 2");
+    expect(verify()).toMatchObject({ match: true, file_page: 2, page_label: null, end_page_label: null, locator: null, label_source: "file",
+      anchor: { page_label: null, end_page_label: null, label_source: "file" } });
+    expect(storeAnchor(s, { quote_id: 7, anchor: verify().anchor }).status).toBe(201);
+
+    expect(pinPageLabels(s, { paper: "PAPER003", file_page: 1, page_label: "21" }).label_source).toBe("pinned");
+    expect(last()).toMatchObject({ kind: "reanchored", anchor: { page_label: "22", label_source: "pinned" } });
+
+    expect(pinPageLabels(s, { paper: "PAPER003", unpaginated: true }, "test")).toMatchObject({ label_source: "unpaginated", first_page_label: null, last_page_label: null });
+    expect(last()).toMatchObject({ kind: "reanchored", anchor: { page_label: null, end_page_label: null, label_source: "unpaginated" } });
+    expect(verify()).toMatchObject({ page_label: null, locator: null, label_source: "unpaginated" });
+    expect((paperOutline(s, "PAPER003") as { page_labels: { source: string; note?: string } }).page_labels).toMatchObject({ source: "unpaginated", note: expect.stringContaining("unpaginated") });
+    expect(s.data.prepare("SELECT ranges, unpaginated FROM label_pins WHERE attachment_key = 'ATTACH03'").get()).toEqual({ ranges: "[]", unpaginated: 1 });
+
+    for (const bad of [{ file_page: 1, page_label: "3" }, { ranges: [{ file_page: 1, page_label: "3" }] }, { clear: true }]) {
+      expect(() => pinPageLabels(s, { paper: "PAPER003", unpaginated: true, ...bad })).toThrow(/can't be given with/);
+    }
+    expect(pinPageLabels(s, { paper: "PAPER003", clear: true }).label_source).toBe("file");
+    expect(last()).toMatchObject({ kind: "reanchored", anchor: { page_label: null, label_source: "file" } });
+    deleteAnchor(s, 7);
   });
 
   it("renders a page in the worker", async () => {

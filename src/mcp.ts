@@ -10,7 +10,7 @@ export const VERSION = "0.12.0";
 
 const INSTRUCTIONS = `Search, read, and cite the scholarly papers in the Zotero library (journal articles, conference papers, reports, preprints, theses, book chapters) by the text of their PDFs. Books are corpus-mcp's.
 A paper is its Zotero item: every tool takes its item key, its citekey (with or without @), or zotero:<library>/<key>.
-A page has two names: file_page, its 1-based position in the PDF, and page_label, the number printed on it, the one to cite. A journal article's first page is often printed 347, so never pass a printed number as file_page. get_paper_outline's page_labels says where the labels come from (pinned, pdf, inferred from the running heads and folios, zotero_pages, or file positions); when they are file positions, check a page with render_page and pin the numbering with pin_page_labels (in another portal).
+A page has two names: file_page, its 1-based position in the PDF, and page_label, the number printed on it, the one to cite. A journal article's first page is often printed 347, so never pass a printed number as file_page. get_paper_outline's page_labels says where the labels come from (pinned, pdf, inferred from the running heads and folios, zotero_pages, file positions, or unpaginated); when they are file positions, check a page with render_page and pin the numbering with pin_page_labels (in another portal), or pin it unpaginated: true when the PDF has no printed page numbers (one converted from a web page or an e-book), so its quotes are cited by section.
 Typical flow: search_papers → read_paper around a hit → cite_passage for the CSL JSON item (from the Zotero record) and a locator with the printed pages.
 To bring a paper in, with the intake tools in another portal: identify_paper (a DOI, arXiv id, PMID, or pasted reference) → file_paper, which returns the zotero-mcp calls that file it in the staging collection with its free PDF, or attach a free PDF to a paper already in Zotero. Make those calls once the owner approves; papers-mcp indexes the PDF at its next refresh. intake_worklist, in another portal too, lists the papers in Zotero with no PDF and the lookups waiting on a person.
 PDFs the owner puts in the upload-paper folder are papers: in another portal, upload_worklist lists them, and file_uploads prepares the zotero-mcp calls that file a batch, for the owner to approve. The owner can also file both from the intake page (/admin/intake).
@@ -107,13 +107,14 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined, 
 
   server.registerTool("pin_page_labels", {
     title: "Pin a paper's page numbering",
-    description: "Record a PDF's printed page numbering when page_label is wrong (get_paper_outline says where labels come from and suggests a pin). Give a file_page and the number printed on it (check with render_page); the numbering counts on from there, arabic or roman as given. ranges takes several numberings, each running to the next. Applies at once to every page_label of that PDF; kept for that file, so a replaced PDF needs checking again. clear: true goes back to the labels papers-mcp works out itself.",
+    description: "Record a PDF's printed page numbering when page_label is wrong (get_paper_outline says where labels come from and suggests a pin). Give a file_page and the number printed on it (check with render_page); the numbering counts on from there, arabic or roman as given. ranges takes several numberings, each running to the next. unpaginated: true says the PDF has no printed page numbers at all (one converted from a web page or an e-book): its pages lose their page_label and quotes from it are cited by section. Applies at once to every page_label of that PDF; kept for that file, so a replaced PDF needs checking again. clear: true goes back to the labels papers-mcp works out itself.",
     inputSchema: {
       paper, attachment,
       file_page: z.number().int().min(1).optional().describe("A file page whose printed number you checked"),
       page_label: z.string().min(1).optional().describe("The number printed on it: \"347\", or roman \"xii\""),
       ranges: z.array(z.object({ file_page: z.number().int().min(1), page_label: z.string().min(1) })).optional().describe("Several numberings instead of file_page and page_label"),
       clear: z.boolean().optional().describe("Remove the pinned numbering"),
+      unpaginated: z.boolean().optional().describe("Mark this PDF as having no citable printed page numbers (e.g. converted from an EPUB or web page); quotes from it are cited by chapter/section instead. Not with ranges, file_page and page_label, or clear"),
     },
     annotations: { title: "Pin a paper's page numbering", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (args) => run(() => pinPageLabels(s, args, accessEmail?.())));

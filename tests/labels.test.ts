@@ -59,6 +59,12 @@ describe("decideLabels", () => {
     expect(d.source).toBe("pinned");
     expect(d.labels).toEqual([null, "10", "11"]);
   });
+
+  it("gives an unpaginated pin no labels at all", () => {
+    const d = decideLabels(labelPages(makePdf(body(3), { firstFolio: 347 })), "347-349", "unpaginated");
+    expect(d.source).toBe("unpaginated");
+    expect(d.labels).toEqual([null, null, null]);
+  });
 });
 
 describe("ftsQuery", () => {

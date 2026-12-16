@@ -181,7 +181,8 @@ function labelInfo(file: FileRow & { page_count: number }, pages: { first: strin
     inferred: numbering?.inferred ? { first_page_printed: String(1 - numbering.inferred.offset), evidence: numbering.inferred.evidence, suggested_pin: numbering.inferred.suggested_pin } : null,
     zotero_pages: numbering?.zotero_pages ?? null,
     ...(numbering?.notes.length ? { notes: numbering.notes } : {}),
-    ...(file.label_source === "file" ? { warning: "page_label is the file position, not a printed number: check a page with render_page and pin the numbering with pin_page_labels before citing." } : {}),
+    ...(file.label_source === "file" ? { warning: "page_label is the file position, not a printed number: check a page with render_page, then pin the numbering with pin_page_labels (file_page and page_label), or pin_page_labels unpaginated: true if the PDF has no printed page numbers. Until then quote-mcp is sent no page label for it." } : {}),
+    ...(file.label_source === "unpaginated" ? { note: "Pinned as unpaginated (pin_page_labels unpaginated: true): the PDF has no printed page numbers, so its pages have no page_label and quotes from it are cited by section. pin_page_labels clear: true undoes it." } : {}),
   };
 }
 
@@ -260,6 +261,7 @@ export async function citePassage(s: Stores, args: CiteArgs) {
     const a = page.get(key, first - 1) as { label: string | null; section: string | null };
     const b = page.get(key, last - 1) as { label: string | null };
     if (a.label) locator = { label: "page", locator: b.label && b.label !== a.label ? `${a.label}–${b.label}` : a.label };
+    else if (file.label_source === "unpaginated") warnings.push("The PDF is pinned as unpaginated: it has no printed page numbers, so there is no locator. Cite it by section.");
     else warnings.push("The page has no label, so there is no locator.");
     position = { attachment: key, file_page: first, end_file_page: last, page_label: a.label, end_page_label: b.label, section: a.section, label_source: file.label_source };
     if (file.label_source === "file") warnings.push("page_label is the file position, not the printed page: check with render_page and pin_page_labels before citing.");
@@ -272,24 +274,31 @@ export async function citePassage(s: Stores, args: CiteArgs) {
   return { ...describe(item, s.config.zotero.library), csl, locator, position, ...(warnings.length ? { warnings } : {}) };
 }
 
-export interface PinArgs { paper: string; attachment?: string; file_page?: number; page_label?: string; ranges?: LabelRange[]; clear?: boolean }
+export interface PinArgs { paper: string; attachment?: string; file_page?: number; page_label?: string; ranges?: LabelRange[]; clear?: boolean; unpaginated?: boolean }
 
 export function pinPageLabels(s: Stores, args: PinArgs, by?: string) {
   const item = resolvePaper(s, args.paper);
   const file = pickFile(s, item, args.attachment);
   const key = file.attachment_key;
+  const numbering = args.ranges !== undefined || args.file_page !== undefined || args.page_label !== undefined;
+  if (args.unpaginated && (numbering || args.clear)) throw new ToolError("unpaginated: true can't be given with ranges, file_page and page_label, or clear: true.");
   if (args.clear) {
     s.data.prepare("DELETE FROM label_pins WHERE attachment_key = ?").run(key);
+  } else if (args.unpaginated) {
+    s.data.prepare(`INSERT INTO label_pins (attachment_key, md5, ranges, pinned_by, pinned_at, unpaginated) VALUES (?, ?, '[]', ?, ?, 1)
+      ON CONFLICT (attachment_key) DO UPDATE SET md5 = excluded.md5, ranges = excluded.ranges, pinned_by = excluded.pinned_by, pinned_at = excluded.pinned_at,
+        unpaginated = excluded.unpaginated`).run(key, file.md5, by ?? null, now());
   } else {
     const ranges = args.ranges ?? (args.file_page && args.page_label ? [{ file_page: args.file_page, page_label: args.page_label }] : null);
-    if (!ranges?.length) throw new ToolError("Give file_page and page_label, or ranges, or clear: true.");
+    if (!ranges?.length) throw new ToolError("Give file_page and page_label, or ranges, or unpaginated: true, or clear: true.");
     for (const r of ranges) {
       if (r.file_page < 1 || r.file_page > file.page_count) throw new ToolError(`file_page ${r.file_page} is outside 1–${file.page_count}.`);
       if (!labelStyle(r.page_label)) throw new ToolError(`"${r.page_label}" is neither an arabic nor a roman number.`);
     }
     const sorted = [...ranges].sort((a, b) => a.file_page - b.file_page);
-    s.data.prepare(`INSERT INTO label_pins (attachment_key, md5, ranges, pinned_by, pinned_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (attachment_key) DO UPDATE SET md5 = excluded.md5, ranges = excluded.ranges, pinned_by = excluded.pinned_by, pinned_at = excluded.pinned_at`)
+    s.data.prepare(`INSERT INTO label_pins (attachment_key, md5, ranges, pinned_by, pinned_at, unpaginated) VALUES (?, ?, ?, ?, ?, 0)
+      ON CONFLICT (attachment_key) DO UPDATE SET md5 = excluded.md5, ranges = excluded.ranges, pinned_by = excluded.pinned_by, pinned_at = excluded.pinned_at,
+        unpaginated = excluded.unpaginated`)
       .run(key, file.md5, JSON.stringify(sorted), by ?? null, now());
   }
   const source = relabel(s.db, s.data, key);
