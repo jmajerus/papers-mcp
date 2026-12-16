@@ -94,7 +94,7 @@ export function createServer(s: Stores, accessEmail?: () => string | undefined, 
 
   server.registerTool("cite_passage", {
     title: "Cite a paper",
-    description: "A paper's citation: the CSL JSON item from its Zotero record (its real type, container title, volume, issue, page range, DOI; id is the citekey), and for a page range a CSL locator ({ label: \"page\", locator: \"349–350\" }) from the printed page labels, with the position (file_page, page_label, section, label_source). Name the pages by file_page (from search_papers or read_paper) or by page_label; a label on more than one page is refused. warnings say when a label is only a file position or was inferred.",
+    description: "A paper's citation: the CSL JSON item from its Zotero record (its real type, container title, volume, issue, page range, DOI; id is the citekey), and for a page range a CSL locator ({ label: \"page\", locator: \"349–350\" }) from the printed page labels, with the position (file_page, page_label, section, label_source). Name the pages by file_page (from search_papers or read_paper) or by page_label; a label on more than one page is refused. A PDF whose labels are only file positions (label_source file) or that has no printed pages (unpaginated) gets no locator and no page_label: cite it by section. warnings say why, and when a label was inferred.",
     inputSchema: {
       paper, attachment,
       file_page: filePage("Where the cited passage starts"),

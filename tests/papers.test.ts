@@ -178,6 +178,15 @@ describe("tools", () => {
     expect(() => pinPageLabels(s, { paper: "PAPER003", file_page: 1, page_label: "abc" })).toThrow(/arabic nor a roman/);
   });
 
+  it("never cites a file position as a page", async () => {
+    for (const args of [{ file_page: 1 }, { file_page: 1, end_file_page: 2 }, { file_page: 2 }]) {
+      const c = await citePassage(s, { paper: "PAPER003", ...args });
+      expect(c.locator).toBeNull();
+      expect(c.position).toMatchObject({ file_page: args.file_page, page_label: null, end_page_label: null, label_source: "file" });
+      expect(c.warnings?.join(" ")).toMatch(/render_page.*pin_page_labels.*unpaginated: true/);
+    }
+  });
+
   it("pins a PDF as unpaginated, which verify and the anchor feed follow", () => {
     const text = (s.db.prepare("SELECT text FROM pages WHERE attachment_key = 'ATTACH03' AND page_index = 1").pluck().get() as string).slice(0, 80).trim();
     const verify = () => verifyPassage(s, { item: "PAPER003", text }).body as Record<string, unknown> & { anchor: Anchor };
