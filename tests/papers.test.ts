@@ -3,6 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { getMeta, openData, openIndex } from "../src/db.js";
@@ -249,6 +250,23 @@ describe("tools", () => {
     expect(s.db.prepare("SELECT label_source FROM files WHERE attachment_key = 'ATTACH03'").pluck().get()).toBe("file");
     s.db.prepare("UPDATE files SET pdf_producer = NULL WHERE attachment_key = 'ATTACH03'").run();
     deleteAnchor(s, 8);
+  });
+
+  it("dry-runs against a data.db from before schema 5, reading its pins without migrating it", () => {
+    const path = join(dir, "data-v4.db");
+    const old = new Database(path);
+    old.exec(`CREATE TABLE label_pins (attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL);
+      INSERT INTO label_pins VALUES ('ATTACH03', NULL, '[{"file_page":1,"page_label":"5"}]', NULL, '2026-01-01');
+      CREATE TABLE anchors (quote_id INTEGER PRIMARY KEY, library TEXT NOT NULL, item_key TEXT NOT NULL, attachment_key TEXT NOT NULL, sha256 TEXT,
+        start_page INTEGER NOT NULL, start_offset INTEGER NOT NULL, end_page INTEGER NOT NULL, end_offset INTEGER NOT NULL,
+        page_label TEXT, end_page_label TEXT, section TEXT, prefix TEXT NOT NULL, suffix TEXT NOT NULL, text TEXT NOT NULL, reading TEXT,
+        status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      PRAGMA user_version = 4;`);
+    old.close();
+    const data = new Database(path, { readonly: true, fileMustExist: true });
+    expect(labelDryRun(s.db, data, s.config.filesDir).moves).toEqual({ "file → pinned": { pdfs: 1, anchors: 0 } });
+    data.close();
+    expect(new Database(path).pragma("user_version", { simple: true })).toBe(4);
   });
 
   it("renders a page in the worker", async () => {

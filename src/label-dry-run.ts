@@ -52,6 +52,7 @@ export function labelDryRun(index: DB, data: DB, filesDir: string): DryRunReport
       attachment_key: string; md5: string | null; label_source: string | null; page_count: number; pdf_producer: string | null; pdf_creator: string | null;
       pdf_metadata_read: number | null; item: string; citekey: string | null; title: string; zotero_pages: string | null;
     }[];
+  const legacy = !(data.prepare("SELECT name FROM pragma_table_info('label_pins')").pluck().all() as string[]).includes("unpaginated");
   const pagesOf = index.prepare("SELECT page_index, label, pdf_label, margins, text FROM pages WHERE attachment_key = ? ORDER BY page_index");
   const anchorsOf = data.prepare("SELECT quote_id, start_page, page_label FROM anchors WHERE attachment_key = ? AND status = 'verified' ORDER BY quote_id");
   const report: DryRunReport = { generated_at: new Date().toISOString(), rules: LABEL_RULES, sources: { now: {}, would_be: {} }, moves: {}, metadata: { from_file: 0, unread: [] }, changes: [], hints: [] };
@@ -68,7 +69,7 @@ export function labelDryRun(index: DB, data: DB, filesDir: string): DryRunReport
     }
     const rows = pagesOf.all(f.attachment_key) as { page_index: number; label: string | null; pdf_label: string | null; margins: string | null; text: string }[];
     const pages: LabelPage[] = rows.map((r) => ({ page_index: r.page_index, label: r.pdf_label, text: r.text, margins: r.margins ? JSON.parse(r.margins) as string[] : undefined }));
-    const d = decideLabels(pages, { zoteroPages: f.zotero_pages, pin: pinFor(data, f.attachment_key, f.md5), metadata });
+    const d = decideLabels(pages, { zoteroPages: f.zotero_pages, pin: pinFor(data, f.attachment_key, f.md5, { legacy }), metadata });
     after.push(d.source);
     const changed = rows.filter((r, i) => (d.labels[i] ?? null) !== r.label).length;
     if (d.source === f.label_source && !changed) {

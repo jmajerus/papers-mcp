@@ -36,8 +36,9 @@ function pending(row: FileRow | undefined, pdf: PaperPdf): boolean {
   return row.extractor_version !== EXTRACTOR_VERSION;
 }
 
-export function pinFor(data: DB, key: string, fileMd5: string | null): LabelPin | null {
-  const pin = data.prepare("SELECT md5, ranges, unpaginated FROM label_pins WHERE attachment_key = ?").get(key) as { md5: string | null; ranges: string; unpaginated: number } | undefined;
+export function pinFor(data: DB, key: string, fileMd5: string | null, { legacy = false } = {}): LabelPin | null {
+  // legacy: a data.db from before schema 5, read without migrating it (the dry run), has no unpaginated pins.
+  const pin = data.prepare(`SELECT md5, ranges, ${legacy ? "0 AS unpaginated" : "unpaginated"} FROM label_pins WHERE attachment_key = ?`).get(key) as { md5: string | null; ranges: string; unpaginated: number } | undefined;
   // A pin was checked against one file; a replaced file needs checking again.
   if (!pin || (pin.md5 && fileMd5 && pin.md5 !== fileMd5)) return null;
   return pin.unpaginated ? "unpaginated" : JSON.parse(pin.ranges) as LabelRange[];
