@@ -27,7 +27,7 @@ export const PAPER_OFFSETS = { min: -9999, max: 40 };
  * The rules the stored labels were decided by: the pdf-text release. When it changes, the refresh decides every
  * PDF's labels again from its stored pages (relabelAll), since the files themselves don't need extracting again.
  */
-export const LABEL_RULES = "pdf-text-1.2.0";
+export const LABEL_RULES = "pdf-text-1.3.0";
 
 export interface DecideArgs {
   zoteroPages: string | null;

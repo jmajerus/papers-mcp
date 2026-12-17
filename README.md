@@ -40,7 +40,8 @@ A journal article's first page is often printed 347, so the file position is rar
 Each PDF's labels are decided by [@jmajerus/pdf-text](https://github.com/jmajerus/corpus-mcp/tree/main/packages/pdf-text)'s
 `decideLabels`, the decision corpus-mcp makes for books too. In order: a pinned numbering (or a pin that the PDF has
 no printed pages); the PDF's own labels (unless they are only 1, 2, 3…); the numbering printed in its contents,
-running heads and folios; Zotero's page range when it spans exactly the file's pages; unpaginated, when a converter
+running heads and folios, when enough of it agrees (at least 5 folios, or every page of a shorter PDF; below that it
+is offered as a pin to check); Zotero's page range when it spans exactly the file's pages; unpaginated, when a converter
 (calibre, wkhtmltopdf, a browser) made it from a reflowable text and nothing above numbers it; else the file
 positions, which the tools flag (with a hint to check a page when the PDF names no maker or one that makes both kinds).
 A new pdf-text release (`LABEL_RULES` in src/labels.ts) decides every PDF's labels again at the next refresh, from

@@ -42,6 +42,16 @@ describe("decideLabels", () => {
     expect(d.notes[0]).toMatch(/after page 349/);
   });
 
+  it("doesn't cite a numbering below pdf-text's bar, but keeps it as a pin to check", () => {
+    // Folios on 3 of 8 pages: enough to suggest, short of the 5 the bar asks of a longer PDF.
+    const pages = labelPages(makePdf(body(8), { firstFolio: 347 })).map((p, i) => (i < 3 ? p : { ...p, margins: [] }));
+    const d = decideLabels(pages, { zoteroPages: null, pin: null });
+    expect(d.source).toBe("file");
+    expect(d.labels[0]).toBe("1");
+    expect(d.inferred?.suggested_pin).toEqual({ file_page: 1, page_label: "347" });
+    expect(d.notes[0]).toMatch(/isn't cited without a pin/);
+  });
+
   it("uses Zotero's range when it spans exactly the file and there are no folios", () => {
     const d = decideLabels(labelPages(makePdf(body(3))), { zoteroPages: "88-90", pin: null });
     expect(d.source).toBe("zotero_pages");
