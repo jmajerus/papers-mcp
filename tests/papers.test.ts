@@ -3,9 +3,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { openData, openIndex } from "../src/db.js";
+import { getMeta, openData, openIndex } from "../src/db.js";
+import { relabel } from "../src/indexer.js";
+import { dryRunText, labelDryRun } from "../src/label-dry-run.js";
+import { LABEL_RULES } from "../src/labels.js";
 import { md5 } from "../src/webdav.js";
 import { type Anchor, anchorChanges, deleteAnchor, storeAnchor, verifyPassage } from "../src/anchors.js";
 import { type Stores, ToolError, citePassage, paperOutline, papersFeed, papersStatus, pinPageLabels, readPaper, renderPaperPage, resolvePaper, searchPapers } from "../src/papers.js";
@@ -212,6 +216,57 @@ describe("tools", () => {
     expect(pinPageLabels(s, { paper: "PAPER003", clear: true }).label_source).toBe("file");
     expect(last()).toMatchObject({ kind: "reanchored", anchor: { page_label: null, label_source: "file" } });
     deleteAnchor(s, 7);
+  });
+
+  it("explains a PDF detected as unpaginated, and decides again with the maker of a PDF indexed before it was kept", async () => {
+    const outline = () => (paperOutline(s, "PAPER003") as { page_labels: Record<string, unknown> }).page_labels;
+    s.db.prepare("UPDATE files SET pdf_producer = 'calibre 7.2.0', pdf_metadata_read = 1 WHERE attachment_key = 'ATTACH03'").run();
+    expect(relabel(s.db, s.data, "ATTACH03")).toBe("unpaginated");
+    expect(outline()).toMatchObject({ source: "unpaginated", pdf_producer: "calibre 7.2.0", note: expect.stringMatching(/^Detected as unpaginated: calibre made it/) });
+    expect((await citePassage(s, { paper: "PAPER003", file_page: 1 })).locator).toBeNull();
+
+    // As schema 7 left them: no maker read. The refresh reads it from the kept copy and decides the labels again.
+    s.db.prepare("UPDATE files SET pdf_producer = NULL, pdf_creator = NULL, pdf_metadata_read = NULL").run();
+    const r = await refresh(s);
+    expect(r.error).toBeUndefined();
+    expect(s.db.prepare("SELECT COUNT(*) FROM files WHERE page_count IS NOT NULL AND pdf_metadata_read IS NULL").pluck().get()).toBe(0);
+    expect(getMeta(s.db, "label_rules")).toBe(LABEL_RULES);
+    expect(outline()).toMatchObject({ source: "file" });
+    expect(s.db.prepare("SELECT label_source FROM files WHERE attachment_key = 'ATTACH01'").pluck().get()).toBe("inferred");
+  });
+
+  it("dry-runs the label decision: what would move, with its quotes, and nothing written", () => {
+    const text = (s.db.prepare("SELECT text FROM pages WHERE attachment_key = 'ATTACH03' AND page_index = 1").pluck().get() as string).slice(0, 80).trim();
+    storeAnchor(s, { quote_id: 8, anchor: (verifyPassage(s, { item: "PAPER003", text }).body as { anchor: Anchor }).anchor });
+    expect(labelDryRun(s.db, s.data, s.config.filesDir).changes).toEqual([]);
+    // A maker the stored decision didn't have: the dry run says what deciding again would do.
+    s.db.prepare("UPDATE files SET pdf_producer = 'wkhtmltopdf 0.12', pdf_metadata_read = 1 WHERE attachment_key = 'ATTACH03'").run();
+    const r = labelDryRun(s.db, s.data, s.config.filesDir);
+    expect(r.moves).toEqual({ "file → unpaginated": { pdfs: 1, anchors: 1 } });
+    expect(r.changes[0]).toMatchObject({ attachment: "ATTACH03", label_source: "file", would_be: "unpaginated", detected: { tier: 1, producer: "wkhtmltopdf" },
+      anchors: [{ quote_id: 8, file_page: 2, page_label: null, would_be: null }] });
+    expect(r.sources).toEqual({ now: { file: 2, inferred: 1 }, would_be: { file: 1, unpaginated: 1, inferred: 1 } });
+    expect(dryRunText(r)).toContain("file → unpaginated: 1 PDF(s), 1 verified anchor(s)");
+    expect(s.db.prepare("SELECT label_source FROM files WHERE attachment_key = 'ATTACH03'").pluck().get()).toBe("file");
+    s.db.prepare("UPDATE files SET pdf_producer = NULL WHERE attachment_key = 'ATTACH03'").run();
+    deleteAnchor(s, 8);
+  });
+
+  it("dry-runs against a data.db from before schema 5, reading its pins without migrating it", () => {
+    const path = join(dir, "data-v4.db");
+    const old = new Database(path);
+    old.exec(`CREATE TABLE label_pins (attachment_key TEXT PRIMARY KEY, md5 TEXT, ranges TEXT NOT NULL, pinned_by TEXT, pinned_at TEXT NOT NULL);
+      INSERT INTO label_pins VALUES ('ATTACH03', NULL, '[{"file_page":1,"page_label":"5"}]', NULL, '2026-01-01');
+      CREATE TABLE anchors (quote_id INTEGER PRIMARY KEY, library TEXT NOT NULL, item_key TEXT NOT NULL, attachment_key TEXT NOT NULL, sha256 TEXT,
+        start_page INTEGER NOT NULL, start_offset INTEGER NOT NULL, end_page INTEGER NOT NULL, end_offset INTEGER NOT NULL,
+        page_label TEXT, end_page_label TEXT, section TEXT, prefix TEXT NOT NULL, suffix TEXT NOT NULL, text TEXT NOT NULL, reading TEXT,
+        status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      PRAGMA user_version = 4;`);
+    old.close();
+    const data = new Database(path, { readonly: true, fileMustExist: true });
+    expect(labelDryRun(s.db, data, s.config.filesDir).moves).toEqual({ "file → pinned": { pdfs: 1, anchors: 0 } });
+    data.close();
+    expect(new Database(path).pragma("user_version", { simple: true })).toBe(4);
   });
 
   it("renders a page in the worker", async () => {

@@ -17,7 +17,7 @@ export type DB = Database.Database;
 /** Zotero item types papers-mcp indexes (PLAN.md, Decisions: Scope). Books stay with corpus-mcp; manuscript is left out, so the owner's own unpublished work stays out. */
 export const PAPER_TYPES = ["journalArticle", "conferencePaper", "report", "preprint", "thesis", "bookSection"] as const;
 
-export const INDEX_SCHEMA = 7;
+export const INDEX_SCHEMA = 8;
 export const DATA_SCHEMA = 5;
 
 const INDEX = `
@@ -43,10 +43,14 @@ CREATE INDEX IF NOT EXISTS attachments_parent ON attachments (parent_key);
 CREATE TABLE IF NOT EXISTS files (
   attachment_key TEXT PRIMARY KEY, md5 TEXT, status TEXT NOT NULL, error TEXT, bytes INTEGER,
   extractor_version INTEGER, page_count INTEGER,
-  -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, file (file positions), or unpaginated (pinned: no printed pages).
+  -- Where page_label comes from: pinned, pdf, inferred, zotero_pages, file (file positions), or unpaginated (no printed pages:
+  -- pinned so, or made by a converter). numbering is the decision's evidence, as get_paper_outline reports it.
   label_source TEXT, numbering TEXT, quality TEXT, checked_at TEXT NOT NULL, indexed_at TEXT,
   -- The indexed file's SHA-256, which anchors name it by (Zotero's md5 says when it changed).
-  sha256 TEXT
+  sha256 TEXT,
+  -- The PDF's Producer and Creator (what made it), which unpaginated detection reads; pdf_metadata_read is 1 once
+  -- they were read, since a PDF may name neither.
+  pdf_producer TEXT, pdf_creator TEXT, pdf_metadata_read INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS pages (
@@ -131,7 +135,7 @@ CREATE TABLE IF NOT EXISTS anchor_changes (
 
 /** Columns added to tables an older schema made, which CREATE TABLE IF NOT EXISTS leaves as they were. */
 const ADDED: Record<string, [table: string, column: string, type: string][]> = {
-  index: [["files", "sha256", "TEXT"]],
+  index: [["files", "sha256", "TEXT"], ["files", "pdf_producer", "TEXT"], ["files", "pdf_creator", "TEXT"], ["files", "pdf_metadata_read", "INTEGER"]],
   data: [["label_pins", "unpaginated", "INTEGER NOT NULL DEFAULT 0"], ["anchors", "label_source", "TEXT"]],
 };
 

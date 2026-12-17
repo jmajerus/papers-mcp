@@ -37,10 +37,15 @@ only, everything else answers on the LAN and through Cloudflare Access only, and
 ## Page labels
 
 A journal article's first page is often printed 347, so the file position is rarely the page to cite.
-Each PDF's labels come from, in order: a pinned numbering; the PDF's own labels (unless they are only
-1, 2, 3…); the numbering printed in its running heads and folios
-([@jmajerus/pdf-text](https://github.com/jmajerus/corpus-mcp/tree/main/packages/pdf-text));
-Zotero's page range when it spans exactly the file's pages; else the file positions, which the tools flag.
+Each PDF's labels are decided by [@jmajerus/pdf-text](https://github.com/jmajerus/corpus-mcp/tree/main/packages/pdf-text)'s
+`decideLabels`, the decision corpus-mcp makes for books too. In order: a pinned numbering (or a pin that the PDF has
+no printed pages); the PDF's own labels (unless they are only 1, 2, 3…); the numbering printed in its contents,
+running heads and folios, when enough of it agrees (at least 5 folios, or every page of a shorter PDF; below that it
+is offered as a pin to check); Zotero's page range when it spans exactly the file's pages; unpaginated, when a converter
+(calibre, wkhtmltopdf, a browser) made it from a reflowable text and nothing above numbers it; else the file
+positions, which the tools flag (with a hint to check a page when the PDF names no maker or one that makes both kinds).
+A new pdf-text release (`LABEL_RULES` in src/labels.ts) decides every PDF's labels again at the next refresh, from
+the stored pages; `papers-mcp labels-dry-run` says beforehand what that would change, with the quotes on each PDF.
 When the folios disagree with Zotero's range, the file is often another version than the record (a
 preprint, an author manuscript, a translation), and `cite_passage` says so.
 
@@ -110,7 +115,7 @@ npm run deploy                  # build, test, install a release, health-check, 
 ```
 
 On the server, log in as `authoring` and run `papers-mcp status`, `papers-mcp index`,
-`papers-mcp reindex`, or `papers-mcp publish`. A nightly timer backs up `data.db` (the pinned labels, the intake queue, and quote-mcp's anchors; everything else rebuilds).
+`papers-mcp reindex`, `papers-mcp publish`, or `papers-mcp labels-dry-run` (read-only). A nightly timer backs up `data.db` (the pinned labels, the intake queue, and quote-mcp's anchors; everything else rebuilds).
 On the LAN, `GET /api/holdings/papers` is holdings-mcp's feed of papers with text (with an ETag), and
 `POST /api/refresh` syncs and indexes now. For quote-mcp, on the LAN too, `POST /api/verify` checks a quote's words
 against a paper, `POST /api/anchors` and `DELETE /api/anchors/<quote_id>` keep where a quote is,
