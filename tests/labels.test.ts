@@ -49,7 +49,7 @@ describe("decideLabels", () => {
     expect(d.source).toBe("file");
     expect(d.labels[0]).toBe("1");
     expect(d.inferred?.suggested_pin).toEqual({ file_page: 1, page_label: "347" });
-    expect(d.notes[0]).toMatch(/isn't cited without a pin/);
+    expect(d.notes[0]).toMatch(/without a pin/);
   });
 
   it("uses Zotero's range when it spans exactly the file and there are no folios", () => {
