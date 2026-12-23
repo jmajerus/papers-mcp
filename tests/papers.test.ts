@@ -4,14 +4,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { getMeta, openData, openIndex } from "../src/db.js";
 import { relabel } from "../src/indexer.js";
 import { dryRunText, labelDryRun } from "../src/label-dry-run.js";
 import { LABEL_RULES } from "../src/labels.js";
 import { md5 } from "../src/webdav.js";
-import { type Anchor, anchorChanges, deleteAnchor, storeAnchor, verifyPassage } from "../src/anchors.js";
+import { type Anchor, anchorChanges, deleteAnchor, itemsFeed, storeAnchor, verifyPassage } from "../src/anchors.js";
 import { type Stores, ToolError, citePassage, paperOutline, papersFeed, papersStatus, pinPageLabels, readPaper, renderPaperPage, resolvePaper, searchPapers } from "../src/papers.js";
 import { stopPdfWorkers } from "../src/pdf.js";
 import { refresh } from "../src/refresh.js";
@@ -26,6 +26,8 @@ import { makePdf, prose, zoteroZip } from "./fixtures.js";
 interface Item { key: string; version: number; data: Record<string, unknown> }
 const zotero = { version: 10, items: [] as Item[], deleted: [] as { key: string; version: number }[] };
 const webdav = new Map<string, Uint8Array>();
+/** quote-mcp's stand-in: the requests it got, and what it answers (undefined: the connection drops). */
+const quotes = { told: [] as string[], answer: { status: 200, body: { folded: [], errors: [] } } as { status: number; body: unknown } | undefined };
 const servers: http.Server[] = [];
 let dir: string;
 let s: Stores;
@@ -76,6 +78,12 @@ beforeAll(async () => {
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ items, unfiled: [], ambiguous: [], missing: items.length ? [] : [citekey ?? key] }));
   });
 
+  const quotesUrl = await listen((req, res) => {
+    quotes.told.push(`${req.method} ${req.url}`);
+    if (!quotes.answer) return void req.socket.destroy();
+    res.writeHead(quotes.answer.status, { "content-type": "application/json" }).end(JSON.stringify(quotes.answer.body));
+  });
+
   put("PAPER001", { itemType: "journalArticle", title: "Education and its Discontents", date: "2006", pages: "347-350", publicationTitle: "Journal of Work", DOI: "10.1/x",
     creators: [{ creatorType: "author", lastName: "Vaisey", firstName: "Stephen" }], citationKey: "vaisey2006education" });
   put("ATTACH01", { itemType: "attachment", parentItem: "PAPER001", linkMode: "imported_url", contentType: "application/pdf", filename: "Vaisey 2006.pdf", md5: md5(article), dateAdded: "2014-04-02T13:06:15Z" });
@@ -94,6 +102,7 @@ beforeAll(async () => {
     PAPERS_DB: join(dir, "papers.db"), PAPERS_DATA_DB: join(dir, "data.db"), PAPERS_FILES: join(dir, "files"),
     PAPERS_ZOTERO_API: zoteroUrl, PAPERS_ZOTERO_LIBRARY: "users/1",
     PAPERS_WEBDAV_URL: webdavUrl, PAPERS_WEBDAV_USERNAME: "papers", PAPERS_WEBDAV_PASSWORD: "secret", PAPERS_HOLDINGS_URL: holdingsUrl,
+    PAPERS_QUOTE_MCP_URL: quotesUrl,
   });
   s = { db: openIndex(config.dbPath), data: openData(config.dataDbPath), config };
   const r = await refresh(s);
@@ -303,5 +312,60 @@ describe("the holdings feed and the server", () => {
     expect(r.index?.removed).toBe(1);
     expect(searchPapers(s, { query: "social", paper: "PAPER001" }).results.length).toBeGreaterThan(0);
     expect(() => resolvePaper(s, "PAPER003")).toThrow(/trash/);
+  });
+});
+
+// quote-mcp checks a quote against a paper's PDF only once its copy of GET /api/papers/items lists the paper.
+describe("telling quote-mcp the papers with text changed", () => {
+  const told = () => getMeta(s.db, "quotes_told");
+  const retitle = (citationKey: string) => put("PAPER001", { itemType: "journalArticle", title: "Education and its Discontents", date: "2006", citationKey });
+
+  it("asks it to refresh when the list changed, and not when it didn't", async () => {
+    await vi.waitFor(() => expect(told()).toBe(itemsFeed(s).etag));
+    quotes.told = [];
+    await refresh(s);
+    // A paper without a PDF is in Zotero, but not on the list.
+    put("PAPER004", { itemType: "journalArticle", title: "No PDF", date: "2021" });
+    expect((await refresh(s)).sync?.fetched).toBe(1);
+    expect(told()).toBe(itemsFeed(s).etag);
+    retitle("vaisey2006a");
+    await refresh(s);
+    await vi.waitFor(() => expect(told()).toBe(itemsFeed(s).etag));
+    expect(quotes.told).toEqual(["POST /api/refresh"]);
+  });
+
+  it("logs a refusal, what it couldn't refresh, and no answer, and asks again at the next refresh", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const before = told();
+      retitle("vaisey2006b");
+      const cases: [typeof quotes.answer, RegExp][] = [
+        [{ status: 503, body: {} }, /quote-mcp answered 503/],
+        [{ status: 200, body: { folded: [], errors: ["papers-mcp's items: no answer"] } }, /couldn't refresh everything.*papers-mcp's items: no answer/],
+        [{ status: 200, body: {} }, /answered 200 without saying what it refreshed/],
+        [{ status: 200, body: undefined }, /answered 200 without saying what it refreshed/],
+        [undefined, /quote-mcp can't be reached/],
+      ];
+      for (const [answer, line] of cases) {
+        logged.mockClear();
+        quotes.answer = answer;
+        expect((await refresh(s)).error).toBeUndefined();
+        await vi.waitFor(() => expect(logged.mock.calls.flat().join(" ")).toMatch(line));
+        expect(told()).toBe(before);
+      }
+      quotes.answer = { status: 200, body: { folded: [], errors: [] } };
+      await refresh(s);
+      await vi.waitFor(() => expect(told()).toBe(itemsFeed(s).etag));
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("asks nothing with PAPERS_QUOTE_MCP_URL off", async () => {
+    quotes.told = [];
+    retitle("vaisey2006c");
+    await refresh({ ...s, config: { ...s.config, quoteMcpUrl: null } });
+    expect(told()).not.toBe(itemsFeed(s).etag);
+    expect(quotes.told).toEqual([]);
   });
 });

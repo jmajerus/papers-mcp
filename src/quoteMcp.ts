@@ -1,4 +1,6 @@
 import type { PublicSite, QuotePublic, ReaderAdjustRequest, ReaderQuote } from "@jmajerus/reader";
+import { itemsFeed } from "./anchors.js";
+import { getMeta, setMeta } from "./db.js";
 import type { Stores } from "./papers.js";
 
 /**
@@ -13,17 +15,38 @@ interface LocalAnchor { quote_id: number; attachment_key: string; start_page: nu
 
 export class QuoteMcpError extends Error {}
 
-async function call(base: string, method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+async function call(base: string, method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 15_000): Promise<{ status: number; body: Record<string, unknown> }> {
   let res: Response;
   try {
     res = await fetch(base + path, {
-      method, signal: AbortSignal.timeout(15_000),
+      method, signal: AbortSignal.timeout(timeoutMs),
       ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
   } catch (error) {
     throw new QuoteMcpError(`quote-mcp can't be reached (${(error as Error).message}).`);
   }
   return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+/**
+ * Tells quote-mcp when the papers with text here have changed (GET /api/papers/items), by asking it to refresh:
+ * add_quote then checks a paper's quotes against its PDF from now, rather than from quote-mcp's next import (every 30
+ * minutes). Run after each index, since a paper can be filed through zotero-mcp without this server being asked. The
+ * list it was last told of is kept (quotes_told), so a failure is only logged and the next refresh asks again.
+ */
+export function tellQuotes(s: Stores): void {
+  const base = s.config.quoteMcpUrl;
+  if (!base) return;
+  const { etag } = itemsFeed(s);
+  if (getMeta(s.db, "quotes_told") === etag) return;
+  const later = "the next refresh asks again";
+  void call(base, "POST", "/api/refresh", undefined, 90_000).then(({ status, body }) => {
+    if (status !== 200) console.error(`quote-mcp answered ${status} when told the papers changed; ${later}.`);
+    // It answers 200 with what it couldn't refresh in errors, empty when it did it all. Without that list, it didn't say it refreshed.
+    else if (!Array.isArray(body.errors)) console.error(`quote-mcp answered 200 without saying what it refreshed when told the papers changed; ${later}.`);
+    else if (body.errors.length) console.error(`quote-mcp couldn't refresh everything when told the papers changed (${body.errors.join("; ")}); ${later}.`);
+    else setMeta(s.db, "quotes_told", etag);
+  }).catch((error: Error) => console.error(`${error.message} It wasn't told the papers changed; ${later}.`));
 }
 
 const work = (s: Stores, itemKey: string) => `zotero:${s.config.zotero.library}/${itemKey}`;

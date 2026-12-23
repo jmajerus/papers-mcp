@@ -5,6 +5,7 @@ import { now, setMeta } from "./db.js";
 import { publishSnapshot } from "./public/snapshot.js";
 import { type IndexResult, indexPapers } from "./indexer.js";
 import type { Stores } from "./papers.js";
+import { tellQuotes } from "./quoteMcp.js";
 import { type SyncResult, syncCollections, syncZotero } from "./zotero.js";
 
 /**
@@ -52,6 +53,7 @@ async function refreshSteps(s: Stores, log: (text: string) => void, stages: stri
     // quote-mcp's anchors follow the files: found again where a file changed, orphaned where its words are gone.
     const moved = reanchorAnchors(s.db, s.data);
     if (moved.reanchored + moved.orphaned + moved.found) log(`Anchors: ${moved.reanchored} moved, ${moved.found} found again, ${moved.orphaned} orphaned.\n`);
+    tellQuotes(s);
   } catch (error) {
     setMeta(s.db, "index_error", (error as Error).message);
     out.error = [out.error, (error as Error).message].filter(Boolean).join("; ");

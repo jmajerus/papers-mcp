@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
  *   PAPERS_UPLOAD_DIR         the upload-paper folder (/mnt/upload-paper; off); the intake page uploads into it
  *   PAPERS_SELF_URL           this server on the LAN, for zotero-mcp to download uploads from (http://papers-mcp.localdomain:8000)
  *   PAPERS_CORPUS_URL         corpus-mcp, for the Calibre migration's candidates (http://corpus-mcp.localdomain:8000; off)
- *   PAPERS_QUOTE_MCP_URL      quote-mcp, for the Reader's quotes (http://quote-mcp.localdomain:8000; off turns them off)
+ *   PAPERS_QUOTE_MCP_URL      quote-mcp, for the Reader's quotes, and told when the papers with text change (http://quote-mcp.localdomain:8000; off)
  *   PAPERS_STAGING_COLLECTION where filed papers go in Zotero (Papers MCP/Staging)
  *   PAPERS_CONTACT_EMAIL      optional: sent to Crossref and OpenAlex as mailto, and enables Unpaywall, which needs one
  *   PAPERS_HOST, PAPERS_PORT  where serve listens (0.0.0.0:8000)
