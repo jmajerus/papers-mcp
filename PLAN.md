@@ -232,7 +232,8 @@ Paperless.
    the Reader. Shapes agreed with quote-mcp (2026-12-06), after corpus-mcp's:
    papers-mcp serves `POST /api/verify`, the anchor endpoints and their change
    feed, and `GET /api/papers/items`, which quote-mcp mirrors to send a Zotero
-   item's quotes here (built first). quote-mcp then serves a paper's quotes
+   item's quotes here (built first); papers-mcp asks it to refresh when that
+   list changes. quote-mcp then serves a paper's quotes
    for the Reader (`GET /api/papers/quotes?item=`) and saves a selection.
    Built on both sides: the Reader highlights a paper's quotes and saves a
    selection through quote-mcp.
