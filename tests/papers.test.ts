@@ -342,6 +342,8 @@ describe("telling quote-mcp the papers with text changed", () => {
       const cases: [typeof quotes.answer, RegExp][] = [
         [{ status: 503, body: {} }, /quote-mcp answered 503/],
         [{ status: 200, body: { folded: [], errors: ["papers-mcp's items: no answer"] } }, /couldn't refresh everything.*papers-mcp's items: no answer/],
+        [{ status: 200, body: {} }, /answered 200 without saying what it refreshed/],
+        [{ status: 200, body: undefined }, /answered 200 without saying what it refreshed/],
         [undefined, /quote-mcp can't be reached/],
       ];
       for (const [answer, line] of cases) {

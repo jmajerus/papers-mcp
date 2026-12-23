@@ -42,8 +42,9 @@ export function tellQuotes(s: Stores): void {
   const later = "the next refresh asks again";
   void call(base, "POST", "/api/refresh", undefined, 90_000).then(({ status, body }) => {
     if (status !== 200) console.error(`quote-mcp answered ${status} when told the papers changed; ${later}.`);
-    // It answers 200 with what it couldn't refresh in errors.
-    else if (Array.isArray(body.errors) && body.errors.length) console.error(`quote-mcp couldn't refresh everything when told the papers changed (${body.errors.join("; ")}); ${later}.`);
+    // It answers 200 with what it couldn't refresh in errors, empty when it did it all. Without that list, it didn't say it refreshed.
+    else if (!Array.isArray(body.errors)) console.error(`quote-mcp answered 200 without saying what it refreshed when told the papers changed; ${later}.`);
+    else if (body.errors.length) console.error(`quote-mcp couldn't refresh everything when told the papers changed (${body.errors.join("; ")}); ${later}.`);
     else setMeta(s.db, "quotes_told", etag);
   }).catch((error: Error) => console.error(`${error.message} It wasn't told the papers changed; ${later}.`));
 }
